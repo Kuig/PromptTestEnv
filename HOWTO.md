@@ -536,7 +536,7 @@ the model's. None of this happens in `run`, whose checks are all offline.
 
 ### Which attachments each provider takes
 
-As declared by UnifiedAiClient 0.12.0. Text files are accepted by all of them and
+As declared by UnifiedAiClient 0.12.1. Text files are accepted by all of them and
 are not listed. `script` declares nothing and is never checked: the script alone
 knows what it can open.
 
