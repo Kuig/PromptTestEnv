@@ -5,6 +5,72 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-04
+
+### Added
+
+- Efficiency frontiers. Every report draws, per group, per cluster and for all
+  tests together, a scatter of mean task score against a mean cost (`time`,
+  `out_tokens` or `think_tokens`) with its Pareto frontier, in the HTML report
+  as plots and in the JSON report as data. The verdict judge receives the same
+  frontiers as `# EFFICIENCY FRONTIER` sections.
+- `group_clusters.json`, an optional per-project file that groups test groups
+  into clusters and sets the frontier options (`defaults`, per-cluster
+  overrides, `exclude_candidates`, `include_in_verdict`). It only decides how
+  results are read, so it is not part of the run hash and `render` redraws it
+  at no cost. It can be edited through `show`/`edit`, the MCP tools, and a new
+  **Group clusters** tab in the project editor.
+- A free-text `role` per candidate (`"candidate"` when absent). Each role gets
+  its own Pareto frontier, so a baseline is never ranked against the
+  candidates it is a baseline for. Editable in the project editor.
+- Provider and model catalog: `prompttestenv models [provider]`, the MCP tool
+  `prompttest_list_models`, and the library export `list_catalog` list the
+  usable providers and each one's models live from UnifiedAiClient.
+- Offline capability checks before any LLM call: a run is refused when a judge
+  it will actually call cannot take the project's attachments or embeddings,
+  and warns when a candidate cannot (that test is then skipped for it). The
+  project editor adds online checks and fills its provider and model menus
+  from the live catalog.
+- `json_output` per test case, asking the candidate for JSON output on that
+  test only.
+- `split_sentences(text)` in the namespace of `assert` criteria, returning the
+  same sentence spans the reasoning analysis uses.
+- Model refusals are recorded as a measured outcome (`refused: true`, counted
+  per candidate in the HTML and JSON reports), and attachments a provider
+  cannot read are recorded as a non-retryable "unsupported" outcome instead of
+  failing the run.
+- `progress.jsonl` records the UnifiedAiClient version it was started with, and
+  resuming under a different one prints a warning.
+
+### Changed
+
+- A `temperature` left out of a candidate or a judge block is no longer filled
+  with `0.7` (candidates) or `0.2` (judges): no temperature is sent and the
+  model runs at its provider's own default. Reports show it as `default`, and
+  `report.schema.json` allows `null` for it. `init` still writes `0.2` for
+  every judge.
+- Requires UnifiedAiClient 0.12.1 (`requirements_prod.txt`), whose provider
+  capabilities the new checks read.
+- Requires `streamlit>=1.66`.
+- The shipped logging level is `warning` instead of `debug`.
+
+### Fixed
+
+- Reasoning judge calls that raise no longer abort the whole analysis phase on
+  the first trace; the analysis is recorded as not measured and the phase goes
+  on.
+- Embedding calls (`similarity`, `assert` lambdas using `similarity()`, and the
+  reasoning analysis) are bounded by the project's response deadline and by the
+  judge retry budget, instead of retrying for tens of seconds against a server
+  that is down.
+- An Ollama `context_size` registered for the reasoning judge no longer leaks
+  into every later Ollama load in the same process, such as the next run in a
+  long-lived MCP server.
+- Project editor: the judge, global-criteria and asset widgets no longer carry
+  the previous project's values into a newly loaded or discarded draft; opening
+  a project without a `reasoning_judge` block no longer adds one; and the
+  system-prompt and attachment pickers no longer lag one run behind the edit.
+
 ## [0.2.8] - 2026-09-12
 
 ### Changed
@@ -220,6 +286,7 @@ Initial tagged release.
 
 - Fixed assorted GUI issues in the benchmark runner.
 
+[0.3.0]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.5...v0.2.6
