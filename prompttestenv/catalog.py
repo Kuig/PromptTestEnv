@@ -44,7 +44,7 @@ from prompttestenv.models import (
 CATALOG_TIMEOUT_SECONDS = 15.0
 
 # The one provider the client never checks attachments for: its empty
-# SUPPORTED_FILE_TYPES would refuse files call_ai() hands to the script as is.
+# capabilities().file_types would refuse files call_ai() hands to the script as is.
 _UNCHECKED_PROVIDER = "script"
 
 # TEMPORARY, by name rather than by capability: the Messages API has no JSON
@@ -57,13 +57,17 @@ _NO_SCHEMALESS_JSON = frozenset({"anthropic"})
 
 
 def _provider_dict(info: ProviderInfo) -> dict:
+    # The keys predate UnifiedAiClient 0.12, which moved these three into
+    # ProviderInfo.capabilities. They are kept flat and named as before because
+    # the CLI, the editor and the MCP tool's callers all read this shape.
+    caps = info.capabilities
     return {
         "name": info.name,
         "local": info.local,
         "requires_api_key": info.requires_api_key,
-        "file_types": sorted(info.file_types),
-        "supports_unload": info.supports_unload,
-        "supports_embeddings": info.supports_embeddings,
+        "file_types": sorted(caps.file_types),
+        "supports_unload": caps.unload,
+        "supports_embeddings": caps.embeddings,
     }
 
 
@@ -143,10 +147,11 @@ def _registered(provider: str):
 
 def _rejection(path: str, provider_name: str, instance) -> str | None:
     """Why `instance` cannot take the file at `path`, or None if it can."""
+    caps = instance.capabilities()
     try:
         validate_files(
-            [path], provider_name, instance.SUPPORTED_FILE_TYPES,
-            extensions=instance.SUPPORTED_EXTENSIONS,
+            [path], provider_name, caps.file_types,
+            extensions=caps.file_extensions,
         )
     except UnsupportedFileError as exc:
         return str(exc)
@@ -239,7 +244,7 @@ def offline_findings(
                 f"{role}: provider '{name}' cannot return JSON without a schema yet, "
                 f"so every call it makes would fail and score -1."
             )
-        if role == "similarity_judge" and not instance.SUPPORTS_EMBEDDINGS:
+        if role == "similarity_judge" and not instance.capabilities().embeddings:
             errors.append(f"similarity_judge: provider '{name}' has no embeddings.")
 
     test_judge = instances.get("test_judge")

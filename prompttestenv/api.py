@@ -370,7 +370,7 @@ def warm_up_for_run(
         provider: LLM provider name.
         model_name: Model identifier to warm the connection with.
         media_paths: Attachments to upload ahead of time. Only providers with a
-            remote file store (currently Google) act on them.
+            remote file store (Google and Anthropic) act on them.
         max_response_timeout_seconds: The judge_config value this candidate's
             calls are bounded by. Used as the load's own socket timeout, so a
             project configured for a slow local model gets a proportionally
@@ -452,7 +452,8 @@ def preload_model_for_run(
 def teardown() -> None:
     """Release everything this run allocated on a provider's side.
 
-    UnifiedAiClient's cleanup() drops Google's uploaded files and unloads every
+    UnifiedAiClient's cleanup() deletes the files uploaded to Google and
+    Anthropic (which, unlike Google's, never expire) and unloads every
     local model it has loaded, its own registry included, so nothing has to be
     tracked here. Resetting the candidate slot is the part that does belong
     here: without it a second run in the same process — which is exactly the
@@ -505,8 +506,8 @@ def call_with_timeout(
     Abandoning the worker is safe HERE specifically because it writes nothing
     durable. append_event is called by our caller, after this returns, never
     inside fn; the worker only touches process-lifetime caches (the residency
-    slot, UnifiedAiClient's loaded-model registry, GoogleProvider's upload
-    cache), all of which die with the process.
+    slot, UnifiedAiClient's loaded-model registry, the Google and Anthropic
+    upload caches), all of which die with the process.
 
     On the generation path the worker does not outlive the deadline at all:
     max_retries is 0 and PROVIDER_TIMEOUT_BUFFER_SECONDS is 0, so the provider

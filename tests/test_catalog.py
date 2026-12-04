@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from unified_ai_client import ModelInfo, ProviderInfo
+from unified_ai_client import Capabilities, ModelInfo, ProviderInfo
 
 from prompttestenv.catalog import list_catalog, offline_findings, online_findings
 from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCase
@@ -24,8 +24,9 @@ from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCas
 def _provider(name="ollama", local=True):
     return ProviderInfo(
         name=name, local=local, requires_api_key=not local,
-        file_types=frozenset({"image", "audio"}), supports_unload=local,
-        supports_embeddings=True,
+        capabilities=Capabilities(
+            file_types=frozenset({"image", "audio"}), unload=local, embeddings=True,
+        ),
     )
 
 
@@ -37,6 +38,11 @@ class TestListProviders(unittest.TestCase):
         self.assertIsNone(out["error"])
         self.assertEqual([p["name"] for p in out["providers"]], ["ollama", "google"])
         self.assertEqual(out["providers"][0]["file_types"], ["audio", "image"])
+        # Flat keys read out of ProviderInfo.capabilities (UnifiedAiClient 0.12).
+        ollama, google = out["providers"]
+        self.assertEqual((ollama["supports_unload"], ollama["supports_embeddings"]),
+                         (True, True))
+        self.assertFalse(google["supports_unload"])
 
     @patch("prompttestenv.catalog.list_providers", autospec=True)
     def test_probe_local_is_forwarded(self, mock_list):
