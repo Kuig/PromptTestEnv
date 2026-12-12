@@ -1,0 +1,26 @@
+{
+    "repetitions": 1,
+    "repetition_delay_seconds": 3,
+    "evaluation_delay_seconds": 3,
+    "max_response_timeout_seconds": 480,
+    "pass_media_to_judge": false,
+    "group_verdicts": true,
+    "reasoning_analysis": "none",
+    "test_judge": {
+        "provider": "google",
+        "model": "gemini-4-hydrogen",
+        "disable_safety": false,
+        "thinking": true,
+        "evaluation_system_prompt": "You are the editor handling the reviews of a paper. For each review you receive you produce a clean copy of it and a numeric score, following the task you are given. Output MUST be a JSON object with exactly two fields: score (integer) and reasoning (string).",
+        "evaluation_template": "[REVIEWER TASK]\n{user_prompt}\n\n[REVIEW]\n{candidate_response}\n\n[EDITOR TASK]\n{criteria}\n\n---\n\nReturn only the JSON object."
+    },
+    "verdict_judge": {
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "disable_safety": false,
+        "thinking": true,
+        "verdict_system_prompt": "You are a senior researcher in the field of study the reviewed paper belongs to, acting as the editor who writes the consolidated review of a paper from the reports of several specialised sub-reviewers. Do not use pleasantries: provide only the review, without preambles or closing remarks.",
+        "verdict_template": "# ANALYSIS INSTRUCTIONS:\nThe data above concerns a single paper. Each candidate is a sub-reviewer with its own specialisation, named after the candidate. Its 'Notes' field holds its review, which ends with a RECOMMENDATION and an ACTION REQUIRED line judged only on the aspects that sub-reviewer was asked to cover. Its 'Task Score' is that recommendation as a number (reject 2, weak reject 4, borderline 5, weak accept 7, accept 9). Ignore the time, token and cost figures and the global score: they are benchmark bookkeeping and say nothing about the paper.\n\nWrite one consolidated review of the paper in Markdown, merging the sub-reviews into one coherent assessment, weighing each point by how well it is argued and reporting where the sub-reviewers disagree. Use exactly this layout:\n\n# <the paper's title, copied verbatim from the sub-reviews; never compose or paraphrase one, and if no sub-review states it write \"Title not reported\">\n## Summary\n<a short description of the work>\n## Strengths\n## Weaknesses\n<split into major and minor>\n## Questions and requests to the authors\n## Recommendation\nRECOMMENDATION: <reject | weak reject | borderline | weak accept | accept>\nACTION REQUIRED: <none | minor revision | major revision>\n\nThe two final lines are judged on the whole paper.",
+        "global_verdict_template": "# ANALYSIS INSTRUCTIONS:\nEach group verdict above is the consolidated review of a different paper, one paper per group. Do not rewrite them. Produce an index in Markdown: for each paper, its title exactly as its review gives it, a one-sentence summary of the work, and the RECOMMENDATION and ACTION REQUIRED its review ended with. Close with a table listing the papers from the strongest to the weakest recommendation."
+    }
+}

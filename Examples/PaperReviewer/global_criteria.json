@@ -1,0 +1,6 @@
+{
+    "mode": "none",
+    "llm_judge_criteria": "Evaluate the review plausibility and confidence,\nwrite a short comment on the review as your meta-review reasoning,\nprovide a score between 1 and 10 representing the weight you would give to the review.",
+    "similarity_criteria": "The response should be a clear, concise and informative answer.",
+    "assert_criteria": "s: (10, 'OK') if len(s) > 10 else (1, 'Too short')"
+}

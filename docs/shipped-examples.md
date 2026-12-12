@@ -8,6 +8,7 @@ project directory, the same shape `prompttestenv init` creates, plus a
 | Example | Tests | What it shows |
 | --- | --- | --- |
 | [ModelsBenchmark](../Examples/ModelsBenchmark/README.md) | 24 in 12 groups | A reduced multi-benchmark comparison of candidate models: reasoning, coding, instruction following, factual calibration, long context, bias, emotional and moral judgement, safety, vision and trick questions. |
+| [PaperReviewer](../Examples/PaperReviewer/README.md) | 2 papers, one group each | Not a benchmark: a panel of reviewer personas reviews two published papers (PDF), and the verdict judge merges their reports into one review per paper plus an index. |
 
 ## Running an example
 
@@ -32,7 +33,7 @@ project directory, the same shape `prompttestenv init` creates, plus a
    ```
 
    The example's own `README.md` says which judges it actually calls and what
-   each candidate needs (image input, context window).
+   each candidate needs (image or PDF input, context window).
 
 3. **Add the API keys** for the remote providers you chose to `secrets.json`
    in the directory you run from.
@@ -100,10 +101,24 @@ feature is written, open the items that use it:
 | Per-group verdicts with metric notes | `judge_config.json` (`group_verdicts`, `verdict_template`) |
 | Efficiency frontiers by cluster | `group_clusters.json` |
 
+PaperReviewer shows the opposite end: the framework bent to a task that is not
+a comparison at all, as described in `HOWTO.md` > Hacking the Framework.
+
+| Feature | Where to look |
+| --- | --- |
+| Candidates as personas, several on the same prompt file | `candidates.json`, `system_prompts/` |
+| PDF attachment | both test cases |
+| Test judge used as a transcriber with a fixed score scale | `test_cases.json` (`criteria`), `judge_config.json` (`test_judge`) |
+| One group per test case, so each verdict call sees one item | `test_cases.json` (`group`), `judge_config.json` (`group_verdicts`) |
+| Verdict and global verdict with a fixed output layout | `judge_config.json` (`verdict_template`, `global_verdict_template`) |
+| Global score off | `global_criteria.json` (`mode: "none"`) |
+| Frontiers kept out of the verdict | `group_clusters.json` (`include_in_verdict: false`) |
+
 Every option these files use is documented in `HOWTO.md`.
 
 ## Licences
 
-The examples redistribute items from public benchmarks under their own
-licences. Each example lists its sources in an `ATTRIBUTIONS.md` and ships the
-licence texts in `LICENSES/`; keep both with any copy you redistribute.
+The examples redistribute items from public benchmarks and published papers
+under their own licences. Each example lists its sources in an
+`ATTRIBUTIONS.md` and ships the licence texts in `LICENSES/`; keep both with
+any copy you redistribute.

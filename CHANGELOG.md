@@ -16,8 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vision and trick questions). Its providers and models are placeholders to
   replace with your own. The files a run produces inside an example are
   git-ignored.
+- `Examples/PaperReviewer`, a sample project that uses the framework as a
+  review pipeline instead of a benchmark: seven reviewer personas review two
+  published CC BY papers (PDF attachments, from PeerJ Computer Science and
+  eLife, both with public peer review), and the verdict judge merges their
+  reports into one consolidated review per paper plus an index. Its providers
+  and models are placeholders, as in every example.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
-  adapt one in the project editor, and which test shows which feature.
+  adapt one in the project editor, and which file or test shows which feature.
 
 ### Changed
 

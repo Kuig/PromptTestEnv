@@ -300,18 +300,21 @@ While PromptTestEnv is designed for benchmarking, its architecture (Parallel Gen
 
 ### Example: The "Paper Reviewer" Hack
 
-Imagine you have several research papers (PDFs) and you want a comprehensive, multi-faceted review for each one. Instead of having models compete, you use the framework to build a **panel of experts**.
+Imagine you have several research papers (PDFs) and you want a comprehensive, multi-faceted review for each one. Instead of having models compete, you use the framework to build a **panel of experts**. A complete, ready-to-run version of this project ships as [`Examples/PaperReviewer`](Examples/PaperReviewer/README.md), with two published papers to review; read it alongside the steps below.
 
-1. **Candidates as "Experts"**: In `candidates.json`, define multiple candidates that act as different specialized reviewers. For example, one candidate focuses on "Methodology", another on "Novelty", and another on "Grammar/Clarity". You can assign different `system_prompt_file`s to give each candidate its specific persona.
+1. **Candidates as "Experts"**: In `candidates.json`, define multiple candidates that act as different specialized reviewers. For example, one candidate focuses on "Methodology", another on "Novelty", and another on "Grammar/Clarity". You can assign different `system_prompt_file`s to give each candidate its specific persona. Ask every persona to end its review with the same fixed closing lines (for example `RECOMMENDATION: <reject | ... | accept>`), so the reviews can be compared and scored the same way.
 2. **One Group per Paper**: In `test_cases.json`, create a single test case for each paper and assign each to a **unique `group`** (e.g., `"group": "Paper_1_AttentionIsAllYouNeed"`). This is crucial: it ensures the final judge only focuses on one paper at a time, preventing cognitive overload.
-3. **The Test Judge as a Scorer**: The `test_judge` evaluates how well each expert performed their specific task and provides a score.
-4. **The Verdict Judge as the "Editor in Chief"**: Enable `group_verdicts: true`. The `verdict_judge` will now receive the analyses from *all* your expert candidates for a *single* paper. Change the `verdict_template` to instruct the LLM to stitch these different perspectives together into one cohesive, comprehensive final review for that specific paper.
+3. **The Test Judge as a Transcriber**: The verdict judge never sees a candidate's raw response, only the test judge's `reasoning` for it. So use the `criteria` to make the test judge copy the review into `reasoning` (dropping greetings and filler, keeping every criticism) and turn its closing recommendation into a `score` on a fixed scale (for example reject 2, weak reject 4, borderline 5, weak accept 7, accept 9). A test judge asked to grade the review instead would hand the editor its own comment, and the review itself would be lost.
+4. **The Verdict Judge as the "Editor in Chief"**: Enable `group_verdicts: true`. The `verdict_judge` will now receive the reviews from *all* your expert candidates for a *single* paper. Change the `verdict_template` to instruct the LLM to stitch these different perspectives together into one cohesive, comprehensive final review for that specific paper, with a fixed layout so that every paper's review reads the same.
 5. **The Global Verdict**: Since the heavy lifting is done in the group verdicts, the `global_verdict_template` simply acts as a high-level summary or an index of all the reviewed papers.
+6. **Switch off what does not apply**: set `global_criteria.json` to `"mode": "none"`, and `"include_in_verdict": false` in `group_clusters.json`, since response times and token counts say nothing about a paper.
 
 **By running the project:**
 - The framework will pass each paper to all your "expert" candidates in parallel.
 - The verdict judge will synthesize the diverse perspectives into a single, highly detailed review per paper.
 - You obtain a massive amount of analytical work fully automated and structured!
+
+Keep `repetitions` at `1`. With more, the verdict judge receives each candidate's highest-scoring repetition, which here means its most favourable review, so the final reviews would lean towards acceptance. To gauge how stable a review is, run the project again and compare instead.
 
 ---
 

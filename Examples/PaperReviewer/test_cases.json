@@ -1,0 +1,16 @@
+[
+    {
+        "id": "TimbreTransfer",
+        "group": "TimbreTransfer",
+        "prompt": "Review the attached paper, submitted to a peer-reviewed journal.",
+        "criteria": "Put in \"reasoning\" the review above, removing greetings, filler phrases and comments about the reviewing task itself, but without altering its information content: keep the paper's title if the review states it, every criticism, question and request, its Markdown structure, and its closing RECOMMENDATION and ACTION REQUIRED lines. Put in \"score\" the review's final RECOMMENDATION mapped as: reject 2, weak reject 4, borderline 5, weak accept 7, accept 9. If the review states no recommendation, infer the closest one and say so in the first line of \"reasoning\".",
+        "file": "test_files/TimbreTransfer.pdf"
+    },
+    {
+        "id": "SpeechMusicNetworks",
+        "group": "SpeechMusicNetworks",
+        "prompt": "Review the attached paper, submitted to a peer-reviewed journal.",
+        "criteria": "Put in \"reasoning\" the review above, removing greetings, filler phrases and comments about the reviewing task itself, but without altering its information content: keep the paper's title if the review states it, every criticism, question and request, its Markdown structure, and its closing RECOMMENDATION and ACTION REQUIRED lines. Put in \"score\" the review's final RECOMMENDATION mapped as: reject 2, weak reject 4, borderline 5, weak accept 7, accept 9. If the review states no recommendation, infer the closest one and say so in the first line of \"reasoning\".",
+        "file": "test_files/SpeechMusicNetworks.pdf"
+    }
+]

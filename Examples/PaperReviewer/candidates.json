@@ -1,0 +1,58 @@
+[
+    {
+        "name": "Overall (R1)",
+        "provider": "google",
+        "model": "gemini-4-carbon",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "1_overall.txt"
+    },
+    {
+        "name": "Overall (R2)",
+        "provider": "anthropic",
+        "model": "claude-opus-5-5",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "1_overall.txt"
+    },
+    {
+        "name": "Framing",
+        "provider": "google",
+        "model": "gemini-4-neon",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "2_framing.txt"
+    },
+    {
+        "name": "Writing",
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "3_writing.txt"
+    },
+    {
+        "name": "SotA",
+        "provider": "google",
+        "model": "gemini-4-neon",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "4_sota.txt"
+    },
+    {
+        "name": "Core",
+        "provider": "google",
+        "model": "gemini-4-neon",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "5_core.txt"
+    },
+    {
+        "name": "Validation",
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "disable_safety": false,
+        "thinking": true,
+        "system_prompt_file": "6_validation.txt"
+    }
+]
