@@ -40,6 +40,9 @@ SAVE_PAYLOAD_DEBUG_FILES = True
 
 DEFAULT_DEBUG_FILENAME = "verdict_prompt_debug.txt"
 
+# Debug files sit beside the reports they explain, not loose in the project root.
+DEBUG_DIR = "Report"
+
 
 def _sanitize_filename_part(text: str) -> str:
     """Turn arbitrary text (a group name) into a safe filename fragment.
@@ -75,13 +78,14 @@ def save_verdict_debug_file(
         provider: LLM provider name.
         model: Model identifier.
         temp: Sampling temperature, or None for the model's own default.
-        filename: Debug file name, relative to project_dir. Defaults to the
+        filename: Debug file name, written under ``Report/``. Defaults to the
             single shared name; generate_verdict() picks a distinct one per
             group (plus one for the global synthesis call) so that
             group_verdicts: true does not leave every call but the last
             overwritten on disk.
     """
-    debug_path = os.path.join(project_dir, filename)
+    debug_dir = os.path.join(project_dir, DEBUG_DIR)
+    debug_path = os.path.join(debug_dir, filename)
     debug_content = (
         "=" * 72 + "\nVERDICT JUDGE DEBUG INFO\n" + "=" * 72 + "\n\n"
         f"PROVIDER: {provider}\nMODEL:    {model}\nTEMP:     {format_temperature(temp)}\n\n"
@@ -89,6 +93,7 @@ def save_verdict_debug_file(
         + "-" * 72 + "\nUSER PROMPT (PAYLOAD):\n" + "-" * 72 + f"\n\n{prompt}\n"
     )
     try:
+        os.makedirs(debug_dir, exist_ok=True)
         with open(debug_path, "w", encoding="utf-8") as f:
             f.write(debug_content)
     except Exception as exc:

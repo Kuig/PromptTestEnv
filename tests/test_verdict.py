@@ -25,6 +25,7 @@ from prompttestenv.progress import ProgressState
 from prompttestenv.runner import _generate_output
 from prompttestenv.verdict import (
     _source_cell,
+    DEBUG_DIR,
     DEFAULT_DEBUG_FILENAME,
     _build_summary_data,
     _format_reasoning_profile,
@@ -571,7 +572,7 @@ class TestSaveVerdictDebugFile(LoggerResetTestCase):
 
     def test_writes_expected_content(self):
         save_verdict_debug_file(self.project_dir, "sys prompt", "user prompt", "google", "gemini", 0.5)
-        debug_file = Path(self.project_dir) / DEFAULT_DEBUG_FILENAME
+        debug_file = Path(self.project_dir) / DEBUG_DIR / DEFAULT_DEBUG_FILENAME
         content = debug_file.read_text(encoding="utf-8")
         self.assertIn("sys prompt", content)
         self.assertIn("user prompt", content)
@@ -587,8 +588,8 @@ class TestSaveVerdictDebugFile(LoggerResetTestCase):
         save_verdict_debug_file(
             self.project_dir, "s", "u", "google", "gemini", 0.5, filename="custom.txt"
         )
-        self.assertFalse((Path(self.project_dir) / DEFAULT_DEBUG_FILENAME).exists())
-        self.assertTrue((Path(self.project_dir) / "custom.txt").exists())
+        self.assertFalse((Path(self.project_dir) / DEBUG_DIR / DEFAULT_DEBUG_FILENAME).exists())
+        self.assertTrue((Path(self.project_dir) / DEBUG_DIR / "custom.txt").exists())
 
 
 class TestGenerateVerdict(unittest.TestCase):
@@ -670,7 +671,7 @@ class TestGenerateVerdict(unittest.TestCase):
             ]
             generate_verdict(self.candidates, results, self.project_dir, jc)
 
-        project = Path(self.project_dir)
+        project = Path(self.project_dir) / DEBUG_DIR
         g1 = (project / "verdict_prompt_debug_group_G1.txt").read_text(encoding="utf-8")
         g2 = (project / "verdict_prompt_debug_group_G2.txt").read_text(encoding="utf-8")
         glob = (project / "verdict_prompt_debug_global.txt").read_text(encoding="utf-8")
@@ -685,7 +686,7 @@ class TestGenerateVerdict(unittest.TestCase):
                 patch("prompttestenv.verdict.get_llm_response") as mock_llm:
             mock_llm.return_value = LlmResult(text="Verdict text")
             generate_verdict(self.candidates, self.results, self.project_dir, jc)
-        self.assertFalse((Path(self.project_dir) / DEFAULT_DEBUG_FILENAME).exists())
+        self.assertFalse((Path(self.project_dir) / DEBUG_DIR / DEFAULT_DEBUG_FILENAME).exists())
 
     def test_summary_data_is_prepended_and_the_template_used_verbatim(self):
         """No more {summary_data} placeholder: verdict_template is plain
@@ -695,7 +696,7 @@ class TestGenerateVerdict(unittest.TestCase):
         with patch("prompttestenv.verdict.get_llm_response") as mock_llm:
             mock_llm.return_value = LlmResult(text="Verdict text")
             generate_verdict(self.candidates, self.results, self.project_dir, jc)
-        debug = (Path(self.project_dir) / DEFAULT_DEBUG_FILENAME).read_text(encoding="utf-8")
+        debug = (Path(self.project_dir) / DEBUG_DIR / DEFAULT_DEBUG_FILENAME).read_text(encoding="utf-8")
         self.assertLess(debug.index("# OVERALL AGGREGATE"), debug.index("Analyze. Example:"))
         self.assertIn('{"score": 1}', debug)
 
@@ -715,7 +716,7 @@ class TestGenerateVerdict(unittest.TestCase):
                 LlmResult(text="Global verdict text"),
             ]
             generate_verdict(self.candidates, results, self.project_dir, jc)
-        debug = (Path(self.project_dir) / "verdict_prompt_debug_global.txt").read_text(encoding="utf-8")
+        debug = (Path(self.project_dir) / DEBUG_DIR / "verdict_prompt_debug_global.txt").read_text(encoding="utf-8")
         self.assertLess(debug.index("# GROUP VERDICTS:"), debug.index("Summarize. Example:"))
         self.assertIn('{"winner": "A"}', debug)
 

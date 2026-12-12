@@ -21,7 +21,7 @@ Provides:
   fixture into a fresh temp directory and returns its path. Callers must
   never write into fixtures/smoke_project/ directly, since generation,
   evaluation and progress-tracking code all write into the project
-  directory they're given (progress.jsonl, Report/, verdict_prompt_debug.txt).
+  directory they're given (progress.jsonl, and Report/ with its verdict_prompt_debug*.txt).
 """
 from __future__ import annotations
 

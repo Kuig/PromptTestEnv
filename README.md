@@ -17,6 +17,7 @@ structured JSON export, or a single winner line (see
 |---|---|
 | [HOWTO.md](HOWTO.md) | Authoring a benchmark: every option of the four project config files and of the optional `group_clusters.json` (the efficiency frontiers), the reasoning analysis, and how to repurpose the framework for bulk document processing. |
 | [docs/configuration.md](docs/configuration.md) | Key-by-key reference for the root `config.json` and `secrets.json`. |
+| [docs/shipped-examples.md](docs/shipped-examples.md) | The ready-to-run sample projects in `Examples/`, and how to run or adapt one. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Internal design: the pipeline, the module map, and the invariants. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Development install, the test suite, and the fixtures. |
 | [report.schema.json](report.schema.json) | JSON Schema of the `--output-mode json` export. |

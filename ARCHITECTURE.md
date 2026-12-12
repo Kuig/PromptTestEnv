@@ -39,8 +39,9 @@ Projects/<benchmark>/
 ├── test_files/               ← attachments (images, audio, PDFs, text files)
 ├── progress.jsonl            ← resume-safe run log: every response, score and analysis
 ├── progress.jsonl.bak        ← the previous log, kept when the config hash stops matching
-├── verdict_prompt_debug*.txt ← the exact payload each verdict call received
-└── Report/                   ← generated reports, one file per run (.html / .md / .json)
+└── Report/                   ← generated reports, one file per run (.html / .md / .json),
+                                 plus verdict_prompt_debug*.txt: the exact payload each
+                                 verdict call received, overwritten on every run
 ```
 
 The folder is self-contained on purpose: it can be moved, archived or handed to

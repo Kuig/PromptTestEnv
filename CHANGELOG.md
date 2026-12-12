@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `Examples/`, a versioned folder of ready-to-run sample projects. The first is
+  `ModelsBenchmark`, a reduced multi-benchmark comparison of candidate models
+  (24 tests in 12 groups: reasoning, coding, instruction following, factual
+  calibration, long context, bias, emotional and moral judgement, safety,
+  vision and trick questions). Its providers and models are placeholders to
+  replace with your own. The files a run produces inside an example are
+  git-ignored.
+- `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
+  adapt one in the project editor, and which test shows which feature.
+
+### Changed
+
+- The verdict debug files (`verdict_prompt_debug*.txt`, the exact payload each
+  verdict call received) are written under the project's `Report/` folder
+  instead of the project root. They keep their fixed names, so each run still
+  overwrites the previous one's. Files left in the project root by earlier
+  runs are not moved or deleted.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added
@@ -286,6 +308,7 @@ Initial tagged release.
 
 - Fixed assorted GUI issues in the benchmark runner.
 
+[Unreleased]: https://github.com/Kuig/PromptTestEnv/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/Kuig/PromptTestEnv/compare/v0.2.6...v0.2.7

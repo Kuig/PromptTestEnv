@@ -20,3 +20,8 @@ tests/fixtures/*/Report/
 tests/fixtures/*/progress.jsonl
 tests/fixtures/*/progress.jsonl.bak
 tests/fixtures/*/verdict_prompt_debug*.txt
+# Examples/*/ are versioned too, as ready-to-run sample projects; the same run
+# artifacts are ignored there for the same reason.
+Examples/*/Report/
+Examples/*/progress.jsonl
+Examples/*/progress.jsonl.bak

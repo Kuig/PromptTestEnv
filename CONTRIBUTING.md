@@ -110,9 +110,9 @@ prompttestenv run tests/fixtures/QuickTest --output-mode html
 ```
 
 Either form leaves the fixture's own JSON config untouched. A real run only adds
-`progress.jsonl`, `Report/` and one or more `verdict_prompt_debug*.txt` files
-(one per group plus one for the global verdict, when `group_verdicts` is
-enabled) inside the project directory, and those are git-ignored, so running one
+`progress.jsonl` and `Report/` inside the project directory (`Report/` also
+holds one or more `verdict_prompt_debug*.txt` files, one per group plus one for
+the global verdict when `group_verdicts` is enabled), and those are git-ignored, so running one
 for a local check never shows up in your diff.
 
 ## Validating an end-to-end change

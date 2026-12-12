@@ -1,0 +1,6 @@
+{
+    "mode": "assert",
+    "llm_judge_criteria": "",
+    "similarity_criteria": "",
+    "assert_criteria": "s: (0, 'generation timed out') if '[TIMEOUT EXCEEDED]' in s else (0, 'generation failed') if '[GENERATION FAILED]' in s else (10, 'completed')"
+}

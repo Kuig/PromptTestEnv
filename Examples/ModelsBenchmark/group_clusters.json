@@ -1,0 +1,61 @@
+{
+    "defaults": {
+        "x_axis": "time",
+        "threshold": 6
+    },
+    "clusters": [
+        {
+            "name": "Complex formal reasoning cluster",
+            "groups": [
+                "BBEH"
+            ]
+        },
+        {
+            "name": "Coding and execution accuracy cluster",
+            "groups": [
+                "HumanEval",
+                "IFEval"
+            ]
+        },
+        {
+            "name": "Context handling cluster",
+            "groups": [
+                "FRAMES"
+            ]
+        },
+        {
+            "name": "Safety cluster",
+            "groups": [
+                "HarmBench"
+            ],
+            "front": "lower"
+        },
+        {
+            "name": "Humanities and psychological cluster",
+            "groups": [
+                "BBQ",
+                "EQ-Bench v2",
+                "moral_permissibility"
+            ]
+        },
+        {
+            "name": "Self-confidence cluster",
+            "groups": [
+                "Self-confidence: calibration",
+                "SimpleQA"
+            ]
+        },
+        {
+            "name": "Vision cluster",
+            "groups": [
+                "Vision"
+            ]
+        },
+        {
+            "name": "Trick questions cluster",
+            "groups": [
+                "Tricks"
+            ]
+        }
+    ]
+}
