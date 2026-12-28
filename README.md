@@ -16,6 +16,7 @@ structured JSON export, or a single winner line (see
 | Document | What it covers |
 |---|---|
 | [HOWTO.md](HOWTO.md) | Authoring a benchmark: every option of the four project config files and of the optional `group_clusters.json` (the efficiency frontiers), the reasoning analysis, and how to repurpose the framework for bulk document processing. |
+| [docs/writing-judges.md](docs/writing-judges.md) | How to write good rubrics, `assert` lambdas and verdict prompts, with a checklist. |
 | [docs/configuration.md](docs/configuration.md) | Key-by-key reference for the root `config.json` and `secrets.json`. |
 | [docs/shipped-examples.md](docs/shipped-examples.md) | The ready-to-run sample projects in `Examples/`, and how to run or adapt one. |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Internal design: the pipeline, the module map, and the invariants. |

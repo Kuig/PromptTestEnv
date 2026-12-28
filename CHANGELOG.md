@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and models are placeholders, as in every example.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
   adapt one in the project editor, and which file or test shows which feature.
+- `docs/writing-judges.md`, a guide to writing rubrics, `assert` lambdas and
+  verdict prompts, with a checklist.
 - Computed score tables in the HTML report. Beside each group's frontier (or
   the overall one, without `group_verdicts`), one row per candidate with task
   score and SD, global score, time, output and thinking tokens; under the final
@@ -37,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New default verdict prompts in `judge_config.json`, also used by
+  `Examples/ModelsBenchmark`. They ask for the conclusion, tiers and what the
+  numbers do not show, instead of a description of every candidate and tables
+  the report already has. They recommend a length without imposing one. Existing
+  projects keep their own prompts.
 - The final verdict receives an `# OVERALL RANKING (computed)` table (rank, task
   and global score, time, and whether the candidate is on the "All tests"
   frontier) in place of the "All tests" and cluster `# EFFICIENCY FRONTIER`

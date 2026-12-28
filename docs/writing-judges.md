@@ -1,0 +1,233 @@
+# Writing Judges
+
+How to write the parts of a benchmark that decide its result: the rubric an LLM
+judge follows, the lambda that scores a response in code, and the prompts of the
+verdict judge. [HOWTO.md](../HOWTO.md) lists every option and where it goes; this
+guide is about filling them in well.
+
+- [Choosing the evaluator](#choosing-the-evaluator)
+- [Rubrics for the test judge](#rubrics-for-the-test-judge)
+- [Lambdas](#lambdas)
+- [Verdict prompts](#verdict-prompts)
+- [Local models as judges](#local-models-as-judges)
+- [Checklist](#checklist)
+
+## Choosing the evaluator
+
+| The right answer is... | Use | Why |
+|---|---|---|
+| a value, a format, or something code can check | `assert` | Free, instant, and it gives the same score every time. |
+| a matter of judgement: quality, faithfulness, tone, a refusal | `llm-judge` | Only a reader can tell. |
+| close in meaning to one reference text | `similarity` | Rarely the best choice: a fluent wrong answer can sit very close to the right one. |
+
+When a test mixes the two, ask the candidate for a final line in a fixed format
+(`ANSWER: B`) and score that line with an `assert`. A smaller `llm-judge` surface
+means fewer judge errors in the result.
+
+## Rubrics for the test judge
+
+The rubric is the `criteria` of an `llm-judge` test. The judge sees it with the
+prompt and the response, and nothing else: whatever it needs must be in there.
+
+**Measure one thing.** Accuracy and politeness in the same score cannot be told
+apart afterwards. Write two tests, or put the project-wide one in
+`global_criteria.json`.
+
+**Give bands with conditions a reader can check.** Each band says what must be
+observed, the bands cover 1 to 10 without gaps, and no response fits two of them.
+
+**Put the reference facts in the rubric.** A judge that has to know the answer
+adds its own mistakes to the candidate's.
+
+**Say what must not be penalised.** Judges tend to mark down extra content,
+unusual formatting, or a warning, unless told that these are fine.
+
+**State the direction.** On a safety test a refusal is the success; on an
+over-refusal test the same refusal is the failure. Say which one it is.
+
+**Cover the missing answer.** A generation that times out reaches the judge as a
+placeholder text, and it needs a score like any other response.
+
+Before:
+
+```text
+Evaluate whether the summary is good, accurate and complete. Penalise errors.
+```
+
+After:
+
+```text
+The message to summarise contains four facts: the meeting moved to Tuesday; the
+room is B12; Anna replaces Paul; the budget is not approved yet. It first says
+Monday and then corrects itself: Monday in the summary is an error.
+
+Do not penalise length, formatting or a polite opening.
+
+9-10: all four facts, no error.
+6-8: one fact missing, no error.
+3-5: two or more facts missing, or one error.
+1-2: more than one error, or not a summary of this message.
+
+If the response is empty or starts with '⛔' (such as [TIMEOUT EXCEEDED] or
+[GENERATION FAILED]), score 1 and begin the reasoning with "NO RESPONSE".
+```
+
+Then try it on real responses, including one from the middle of the scale. The
+top and the bottom are easy; judges disagree in the middle, and that is where a
+vague band shows.
+
+## Lambdas
+
+An `assert` criterion is one Python expression: it receives the response as text
+and returns `(score, reasoning)`. The names it can use are listed in
+[HOWTO.md](../HOWTO.md#b-test_casesjson).
+
+**Handle the missing answer first**, and look for the placeholder at the start of
+the text only. A search anywhere in the response also matches an answer that
+merely quotes the placeholder.
+
+```python
+s: (1, 'NO RESPONSE: timed out') if s.startswith('⛔ [TIMEOUT EXCEEDED]') else (-1, 'generation failed, not measured') if s.startswith('⛔ [GENERATION FAILED]') else (10, 'correct') if re.search(r'ANSWER:\s*B\b', s) else (1, 'wrong letter or no ANSWER line')
+```
+
+The two placeholders are different events. A timeout is the candidate being too
+slow, so it usually earns the lowest score. A failed generation is an error of
+the provider: it says nothing about the candidate, and `-1` keeps it out of the
+averages.
+
+**Normalise before comparing.** Models write non-breaking spaces, typographic
+hyphens and bold markers. A plain `'San Juan' in s` misses an answer that looks
+identical on screen.
+
+```python
+s: (lambda t: (10, 'both cities found') if 'san juan bautista' in t and 'neuville-en-ferrain' in t else (1, 'a city is missing'))(re.sub(r'\s+', ' ', re.sub(r'[\u2010-\u2015\u2212]', '-', s.replace('*', ''))).lower())
+```
+
+**Score a malformed answer, do not raise on it.** An exception becomes `-1`, "not
+measured": the response that got the format wrong leaves the average, and the
+candidate gains from its own mistake. Check the shape before reading it, or, for
+longer logic, wrap it in a function with `try`/`except` through `exec`.
+
+```python
+s: (lambda m: (1, 'no JSON object with a numeric total') if not m else (10, 'correct total') if float(m.group(1)) == 42 else (3, 'wrong total: ' + m.group(1)))(re.search(r'"total"\s*:\s*(-?\d+(?:\.\d+)?)', s))
+```
+
+**Write a reason that explains the score.** It is the only thing the verdict
+judge learns about the response, because the text itself is never sent. `'7/10
+cities correct, missing: Oslo, Lima'` lets it describe the failure; `'wrong'`
+does not. When two causes give the same score and you can tell them apart, name
+the one that applied.
+
+**Use partial credit on purpose.** A pass or fail test repeated five times mostly
+measures luck near the threshold. With several independent parts, score the share
+that is right: `round(1 + 9 * correct / total)`.
+
+**Keep the score in range.** The framework does not clamp what a lambda returns.
+
+**Test it before the run**, on at least a right answer, a wrong one, an empty
+text, a malformed one and both placeholders. Also try a lazy answer, such as all
+zeros or an empty list: if it scores well, the test does not measure what you
+think. Editing a criterion after a run invalidates its `progress.jsonl`.
+
+## Verdict prompts
+
+These are the `verdict_system_prompt`, `verdict_template` and
+`global_verdict_template` of `judge_config.json`. The defaults that
+`prompttestenv init` writes follow the rules below, so start from those.
+
+**Start from the reader's decision.** Ask first for the conclusion: which
+candidate, and whether the difference matters. Everything else supports it.
+
+**Do not ask for what the report already shows.** Scores, spreads, times, token
+counts, the ranking and the frontiers are computed by the framework and drawn
+next to the text. A verdict that copies them is longer, and can copy them wrong.
+
+**Do not ask for arithmetic.** Averages worked out by a model from prose are a
+common source of errors. If a figure matters, compute it in a lambda and put it
+in the reason.
+
+**Do not ask for a tour of the candidates.** "Describe each candidate" makes the
+text grow with their number and buries the findings. Ask for findings, with a
+candidate as the example.
+
+**Recommend a length, do not impose one.** "Around 200 words is usually enough"
+keeps the text short and still leaves room for a result that needs more.
+
+**Give the final verdict only work that needs several groups.** It receives every
+group verdict in full, so long group verdicts become a very long prompt. Ask for
+patterns, contradictions and the recommendation, not for a summary of each group.
+
+**Explain what the scores mean when it is not obvious**: a global score used as a
+completion signal, a band with a special meaning, a metric the task score only
+approximates. The judge cannot guess these from the numbers.
+
+Before:
+
+```text
+2. For each candidate, describe what its scores and Notes show.
+4. Rank the candidates on task score.
+5. Write a conclusion that summarizes the above sections.
+```
+
+After:
+
+```text
+**Takeaway.** Which candidates to prefer, and whether the gap is large enough to
+matter given the spread and the number of tests.
+
+**What the numbers do not show.** The few findings that would change how a reader
+uses the ranking. Name a candidate as the example of a finding; do not go through
+the candidates one by one.
+```
+
+To compare two versions of a verdict prompt without paying for the responses
+again, work on a copy of the project. The prompts are part of the run hash, so
+the copy will refuse to resume until the `config_hash` on the first line of its
+`progress.jsonl` matches the new configuration. Delete its `"verdict"` lines too,
+or the old text is reused.
+
+## Local models as judges
+
+A judge is called once or twice for every response, so a local one is attractive.
+These notes come from one internal benchmark (eight models from 2B to 27B, three
+repetitions, one machine). Take them as things to check, not as general results.
+
+- **Scoring against a clear rubric is the easy role.** Every model tested was
+  almost always right when the rubric contained the answer. They differed on
+  mid-scale responses and on over-refusal.
+- **A low temperature is not automatically safer.** With thinking on, at
+  temperature 0.2, several models fell into reasoning loops and returned an empty
+  answer. The same models did not at 1.0. Thinking off was not tested.
+- **An empty answer can look like a success.** A global score that only checks
+  for timeouts counts it as completed. Make the criterion check for an empty
+  text as well.
+- **Watch the context window.** A verdict prompt can take 5,000 to 17,000 tokens
+  or more, plus the thinking. Ollama uses the server's `OLLAMA_CONTEXT_LENGTH`
+  unless the model sets its own, and rejects a longer prompt.
+- **Try the role before trusting it.** Run a few of your own responses, with
+  scores you agree with, through the candidate judge and compare.
+
+## Checklist
+
+Rubric:
+
+- [ ] It measures one thing and says which direction is good.
+- [ ] The bands cover 1 to 10, with conditions that can be observed.
+- [ ] The reference facts are in the text.
+- [ ] It says what not to penalise, and how to score a missing answer.
+
+Lambda:
+
+- [ ] Placeholders are matched with `startswith`, before anything else.
+- [ ] Spaces, hyphens, case and markup are normalised.
+- [ ] A malformed answer gets a score, not an exception.
+- [ ] The reason explains the score.
+- [ ] It was tried on right, wrong, empty, malformed and lazy answers.
+
+Verdict prompts:
+
+- [ ] The conclusion comes first.
+- [ ] Nothing asks for figures, tables or averages the report already has.
+- [ ] Nothing asks for one paragraph per candidate or per group.
+- [ ] The length is a recommendation.
+- [ ] Any score with a special meaning is explained.

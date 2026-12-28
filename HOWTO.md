@@ -30,6 +30,8 @@ This file defines the LLM configurations (the "candidates") you want to compare 
 ### B. `test_cases.json`
 This file contains the actual prompts (the tasks) that the candidates will execute. It is a JSON array of objects.
 
+This section lists the options. For advice on writing the criteria themselves, and the verdict prompts of `judge_config.json`, see [docs/writing-judges.md](docs/writing-judges.md).
+
 **Available properties per test case:**
 - `id` *(string, required)*: A unique identifier for the test case (no spaces recommended).
 - `prompt` *(string, required)*: The user prompt or instruction to send to the candidate.
