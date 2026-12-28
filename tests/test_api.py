@@ -154,6 +154,14 @@ class TestGetLlmResponse(unittest.TestCase):
         mock_call_ai.return_value = self._fake_response()
         get_llm_response("google", "gemini", None, "prompt")
         self.assertNotIn("timeout", mock_call_ai.call_args.kwargs)
+        # Same rule for the output cap: a measured call must not carry one.
+        self.assertNotIn("max_tokens", mock_call_ai.call_args.kwargs)
+
+    @patch("prompttestenv.api.call_ai", autospec=True)
+    def test_max_tokens_is_forwarded_when_given(self, mock_call_ai):
+        mock_call_ai.return_value = self._fake_response()
+        get_llm_response("anthropic", "m", None, "p", max_tokens=32000)
+        self.assertEqual(mock_call_ai.call_args.kwargs["max_tokens"], 32000)
 
     @patch("prompttestenv.api.call_ai", autospec=True)
     def test_the_provider_deadline_matches_the_one_we_enforce(self, mock_call_ai):

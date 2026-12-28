@@ -828,6 +828,15 @@ class TestGroupClustersTab(EditorTestCase):
         self.assertEqual(json.loads(self._path().read_text("utf-8")),
                          {"include_in_verdict": False, "exclude_candidates": [name]})
 
+    def test_the_score_tables_switch_round_trips_without_leaving_a_key(self):
+        at = self._app()
+        at.checkbox(key=self._key(at, "gcl:tables")).uncheck()
+        at.run()
+        self.assertEqual(at.session_state["ed"]["draft"].clusters, {"include_score_tables": False})
+        at.checkbox(key=self._key(at, "gcl:tables")).check()
+        at.run()
+        self.assertEqual(at.session_state["ed"]["draft"].clusters, {})
+
 
 class TestValidationGate(EditorTestCase):
     def test_duplicate_candidate_name_blocks_saving(self):

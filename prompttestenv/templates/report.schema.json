@@ -11,6 +11,8 @@
     "verdict",
     "configuration",
     "aggregate",
+    "group_aggregate",
+    "ranking",
     "test_cases",
     "frontiers"
   ],
@@ -265,6 +267,50 @@
           "reasoning_profile": {
             "$ref": "#/$defs/reasoningProfile"
           }
+        }
+      }
+    },
+
+    "group_aggregate": {
+      "type": "array",
+      "description": "One entry per group, in order of first appearance: the figures of the tables the HTML draws beside each group's verdict. Present whether or not those tables are shown.",
+      "items": {
+        "type": "object",
+        "required": ["group", "candidates"],
+        "additionalProperties": false,
+        "properties": {
+          "group": { "type": "string" },
+          "candidates": {
+            "type": "object",
+            "description": "One record per candidate, pooling every repetition of the group's test cases. A candidate with no result in the group has empty `values` and -1 means.",
+            "additionalProperties": {
+              "allOf": [{ "$ref": "#/$defs/performance" }],
+              "type": "object",
+              "unevaluatedProperties": false
+            }
+          }
+        }
+      }
+    },
+
+    "ranking": {
+      "type": "array",
+      "description": "Every candidate, best mean task score first. Each figure is the mean of the per-group means, so every group weighs the same; it therefore differs from `aggregate`, which pools every repetition, when groups differ in size. Candidates excluded from the frontiers are ranked too.",
+      "items": {
+        "type": "object",
+        "required": ["rank", "candidate", "role", "task", "global_score", "time", "n"],
+        "additionalProperties": false,
+        "properties": {
+          "rank": {
+            "type": "integer",
+            "description": "1 for the best. Candidates whose task score is equal at two decimals share a rank, and the next one skips (1, 1, 3). -1 when the task score was not measured; those come last."
+          },
+          "candidate": { "type": "string" },
+          "role": { "type": "string" },
+          "task": { "type": "number", "description": "Mean of the per-group mean task scores. -1 when not measured." },
+          "global_score": { "type": "number", "description": "Mean of the per-group mean global scores. -1 when not measured." },
+          "time": { "type": "number", "description": "Mean of the per-group mean seconds per response. -1 when not measured." },
+          "n": { "type": "integer", "minimum": 0, "description": "Groups with a measured task score." }
         }
       }
     },

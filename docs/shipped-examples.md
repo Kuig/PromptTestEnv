@@ -112,7 +112,7 @@ a comparison at all, as described in `HOWTO.md` > Hacking the Framework.
 | One group per test case, so each verdict call sees one item | `test_cases.json` (`group`), `judge_config.json` (`group_verdicts`) |
 | Verdict and global verdict with a fixed output layout | `judge_config.json` (`verdict_template`, `global_verdict_template`) |
 | Global score off | `global_criteria.json` (`mode: "none"`) |
-| Frontiers kept out of the verdict | `group_clusters.json` (`include_in_verdict: false`) |
+| Frontiers and score tables switched off | `group_clusters.json` (`include_in_verdict: false`, `include_score_tables: false`) |
 
 Every option these files use is documented in `HOWTO.md`.
 

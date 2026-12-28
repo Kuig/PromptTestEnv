@@ -466,6 +466,27 @@ def parse_grouped_verdict(verdict_text: str) -> dict | None:
     return data if data.get("is_grouped") else None
 
 
+def is_incomplete_verdict(verdict_text: str) -> bool:
+    """Report whether a stored verdict is missing some of its text.
+
+    An empty reply is a failed call, never a verdict, and generate_verdict no
+    longer returns one; this recognises the ones older logs already hold. A
+    verdict that was cut short but is not empty cannot be told from its text.
+
+    Args:
+        verdict_text: The verdict exactly as stored on the ``verdict`` event.
+
+    Returns:
+        True when the text is empty or, for a grouped verdict, when the final
+        verdict or any group's is.
+    """
+    data = parse_grouped_verdict(verdict_text)
+    if data is None:
+        return not verdict_text.strip()
+    parts = [data.get("global_verdict"), *(g.get("verdict") for g in data.get("groups", []))]
+    return any(not str(part or "").strip() for part in parts)
+
+
 def attachment_paths(value: str | list[str] | None) -> list[str]:
     """Normalise a test case's ``file`` value into an ordered list of paths.
 

@@ -78,7 +78,9 @@ This is the core engine configuration file. It dictates how the framework behave
 - `provider`, `model`, `temperature`, `disable_safety`, `thinking`: Standard LLM parameters.
 - `verdict_system_prompt`: The system persona for the analyst writing the report.
 - `verdict_template`: The template used to generate a single global verdict (if `group_verdicts` is false) or the individual group verdicts. **No placeholders at all**, it is plain trailer text (typically ANALYSIS INSTRUCTIONS), used verbatim, with no `.format()` call and no need to escape literal `{`/`}` (e.g. a JSON example). The framework builds the rest of the payload around it automatically: the user prompt is `{data}\n\n---\n\n{your template}`, where `{data}` opens directly with the `# OVERALL AGGREGATE` table, then the `# EFFICIENCY FRONTIER` table of what the call covers (the group's own, or "All tests" without `group_verdicts`, see [section F](#f-efficiency-frontiers-group_clustersjson)), then the per-test-case results; the system prompt gets a BENCHMARK METADATA block appended (repetition count, metric semantics, the judge-type legend, and a "How the global score was produced" section with the criteria text itself), and there is nothing to do in either template for that to happen.
-- `global_verdict_template`: The template used to generate the final overarching conclusion when `group_verdicts` is true. Same deal, one level up: **no placeholders**, just the trailer text after `# GROUP VERDICTS:\n{the group verdicts}`, the "All tests" and cluster `# EFFICIENCY FRONTIER` tables, and `\n\n---\n\n`, which the framework builds for you. Its system prompt gets only the frontier caveat as a metadata tail: it never sees the per-test results, only the already-written group verdicts and those frontiers, so nothing else is left for the metadata to explain.
+- `global_verdict_template`: The template used to generate the final overarching conclusion when `group_verdicts` is true. Same deal, one level up: **no placeholders**, just the trailer text after `# GROUP VERDICTS:\n{the group verdicts}`, an `# OVERALL RANKING (computed)` table, and `\n\n---\n\n`, which the framework builds for you. The table has one row per candidate, ordered by task score: Rank, Candidate, Task, Global, Time, and Frontier (whether the candidate is on the "All tests" frontier, see [section F](#f-efficiency-frontiers-group_clustersjson)). Its figures are the mean of the per-group means, and equal scores share a rank. A Role column appears when candidates have different roles, and a token column when the default `x_axis` counts tokens. The judge never sees the per-test results here, so have it quote this table rather than work out averages from the group verdicts. The system prompt gets only the frontier caveat as a metadata tail, and only when the Frontier column is there.
+
+On `anthropic`, every verdict call is capped at 32000 output tokens, thinking included, since the client would otherwise send a much lower limit of its own. No other provider is sent a cap. Reaching it logs a warning that names the group, because the text is probably cut short. An empty reply is a failure: no verdict is stored, and the next `run` tries again, reusing the group verdicts already written. A long verdict also needs time: if the calls time out, raise `max_response_timeout_seconds`.
 
 ### D. `global_criteria.json`
 A structured JSON file that defines the global rules applied to all test cases, with support for the different evaluation modes.
@@ -202,9 +204,11 @@ Every report shows which candidates give the best score for what they cost. A pa
 - **"All tests"**, under the final verdict, covering every group.
 - **One per cluster**, in a section of their own, when `group_clusters.json` declares clusters: a cluster is a set of groups you want read together, such as several benchmarks that probe the same skill.
 
-The same panels reach the JSON export (`frontiers`) and the verdict judge, which gets each frontier as a table it does not have to work out for itself. Under each plot, a table lists the frontier candidates.
+The same panels reach the JSON export (`frontiers`) and the verdict judge: each group's verdict gets its own frontier as a table it does not have to work out for itself, a verdict without groups gets "All tests", and the final verdict gets the "All tests" frontier as a column of its overall ranking. Under each plot, a table lists the frontier candidates.
 
-Candidates are grouped by their `role` (see [`candidates.json`](#a-candidatesjson)): each role gets its own frontier, drawn with its own marker shape (circle, square, triangle, diamond, in the order the roles first appear in `candidates.json`) and its own dashed line, and its own table under the plot and section in the verdict payload. A point is only ever compared with the points of its own role. With a single role, which is every project that does not set one, all of this collapses to one frontier and no role is mentioned anywhere.
+Beside the plots, the HTML report shows the scores themselves, computed rather than written by the judge: next to each group's frontier, one row per candidate with task score and SD, global score, time, output tokens and thinking tokens; under the final verdict, the mean task score of every candidate in every group, with the overall mean. Without `group_verdicts` there is one such table, pooled over all the test cases.
+
+Candidates are grouped by their `role` (see [`candidates.json`](#a-candidatesjson)): each role gets its own frontier, drawn with its own marker shape (circle, square, triangle, diamond, in the order the roles first appear in `candidates.json`) and its own dashed line, and its own table under the plot and section in a group's verdict payload. A point is only ever compared with the points of its own role. With a single role, which is every project that does not set one, all of this collapses to one frontier and no role is mentioned anywhere.
 
 `group_clusters.json` is **optional**, sits in the project directory beside the other config files, and is **not part of the resume hash**: it only decides how the results are read, never what was measured, so editing it never invalidates a run and `prompttestenv render` redraws everything at no cost. Without it, the group and "All tests" panels are still drawn, with the built-in settings. Write it by hand, in the **Group clusters** tab of `prompttestenv editor`, or through a patch ([section 5](#5-editing-a-project-without-a-file-editor)).
 
@@ -212,6 +216,7 @@ Candidates are grouped by their `role` (see [`candidates.json`](#a-candidatesjso
 {
     "defaults": {"x_axis": "time", "front": "upper", "threshold": null},
     "include_in_verdict": true,
+    "include_score_tables": true,
     "exclude_candidates": ["Draft persona"],
     "clusters": [
         {"name": "Formal reasoning", "groups": ["GPQA Diamond", "AIME 2025 I", "BBEH"], "threshold": 6},
@@ -227,8 +232,9 @@ Every key is optional.
   - `front`: `"upper"` (the default) keeps the candidates no one beats on a cheaper *and higher* score. `"lower"` keeps those no one beats on a cheaper *and lower* score, for a cluster where the low end is the interesting one.
   - `threshold` *(number or null)*: filters only the **listed** frontier, in the table and in the verdict payload: above it on an upper frontier, below it on a lower one. The plot always shows the whole frontier. `null` or absent lists everything.
 - `clusters` *(array)*: each entry has a unique `name`, the `groups` it covers (the `group` values of your test cases), and optionally its own `x_axis`, `front` and `threshold`. A cluster's options apply to its own panel only, never to the panels of the groups it contains.
-- `exclude_candidates` *(array of names)*: left out of every panel entirely. This is the only way to remove a candidate from the frontiers: a role groups candidates, it never filters them.
-- `include_in_verdict` *(boolean, default `true`)*: `false` keeps the frontiers out of the verdict payload, and leaves the report as it is.
+- `exclude_candidates` *(array of names)*: left out of every panel entirely. This is the only way to remove a candidate from the frontiers: a role groups candidates, it never filters them. An excluded candidate keeps its row in the score tables and in the overall ranking.
+- `include_in_verdict` *(boolean, default `true`)*: `false` keeps the frontiers out of the verdict payload, and leaves the report as it is. The final verdict's overall ranking stays, with Time but without the Frontier, Role and token columns.
+- `include_score_tables` *(boolean, default `true`)*: `false` removes the computed score tables from the HTML report and the overall ranking from the final verdict's payload. Meant for projects whose candidates are not competing, such as the [Paper Reviewer](#4-hacking-the-framework-alternative-use-cases). The plots, the per-test-case table and the JSON export are unaffected.
 
 How the figures are built:
 
@@ -292,6 +298,10 @@ script can redraw them or merge several projects' panels: `overall`, then
 `groups` and `clusters`, each with its options, its `points`, and the candidate
 names on the `frontier` and in the thresholded `listed`.
 
+`group_aggregate` holds every candidate's figures in each group, and `ranking`
+the overall ranking. `ranking` averages the per-group means, while `aggregate`
+pools every repetition, so the two differ when groups differ in size.
+
 ---
 
 ## 4. Hacking the Framework (Alternative Use Cases)
@@ -307,7 +317,7 @@ Imagine you have several research papers (PDFs) and you want a comprehensive, mu
 3. **The Test Judge as a Transcriber**: The verdict judge never sees a candidate's raw response, only the test judge's `reasoning` for it. So use the `criteria` to make the test judge copy the review into `reasoning` (dropping greetings and filler, keeping every criticism) and turn its closing recommendation into a `score` on a fixed scale (for example reject 2, weak reject 4, borderline 5, weak accept 7, accept 9). A test judge asked to grade the review instead would hand the editor its own comment, and the review itself would be lost.
 4. **The Verdict Judge as the "Editor in Chief"**: Enable `group_verdicts: true`. The `verdict_judge` will now receive the reviews from *all* your expert candidates for a *single* paper. Change the `verdict_template` to instruct the LLM to stitch these different perspectives together into one cohesive, comprehensive final review for that specific paper, with a fixed layout so that every paper's review reads the same.
 5. **The Global Verdict**: Since the heavy lifting is done in the group verdicts, the `global_verdict_template` simply acts as a high-level summary or an index of all the reviewed papers.
-6. **Switch off what does not apply**: set `global_criteria.json` to `"mode": "none"`, and `"include_in_verdict": false` in `group_clusters.json`, since response times and token counts say nothing about a paper.
+6. **Switch off what does not apply**: set `global_criteria.json` to `"mode": "none"`, and both `"include_in_verdict": false` and `"include_score_tables": false` in `group_clusters.json`, since response times and token counts say nothing about a paper.
 
 **By running the project:**
 - The framework will pass each paper to all your "expert" candidates in parallel.
@@ -509,6 +519,13 @@ again, because the alternative is a report whose response and score describe
 different text. The same applies to the verdict, which is written again whenever
 the results underneath it have moved. `render` reports the situation and renders
 what it has, since it never spends an LLM call.
+
+A verdict that failed halfway, or an older log whose final verdict is empty, is
+completed the same way. Each group verdict is saved as soon as it is written, so
+the next `run` buys only the missing ones, plus those of the groups whose
+results have changed. A verdict that was cut short but is not empty cannot be
+recognised in an older log: to have it rewritten, delete the last `"verdict"`
+line of `progress.jsonl` and run the project again.
 
 Repairing is idempotent. Once a rerun completes, running it again does nothing:
 the placeholder stays in the log's history, but only the most recent line for

@@ -208,7 +208,7 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
 
     def test_declared_schema_version_matches_the_exporter(self):
         payload = build_payload(self.project_dir, grouped=False, filename="version.json")
-        self.assertEqual(payload["schema_version"], "1.1")
+        self.assertEqual(payload["schema_version"], "1.2")
 
     def test_the_guard_actually_catches_an_undeclared_key(self):
         """Without this, a walker that silently passes everything looks like a green guard."""
@@ -231,11 +231,13 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
         payload = build_payload(self.project_dir, grouped=False, filename="canary3.json")
         payload["aggregate"]["Baseline"]["surprise"] = 1
         payload["test_cases"][0]["candidates"]["Baseline"]["best"]["surprise"] = 1
+        payload["group_aggregate"][0]["candidates"]["Baseline"]["surprise"] = 1
+        payload["ranking"][0]["surprise"] = 1
         walker = SchemaWalker(self.schema)
         walker.check(payload, self.schema)
         self.assertEqual(
-            len([p for p in walker.problems if "surprise" in p]), 2,
-            f"the walker did not descend into both composed objects: {walker.problems}",
+            len([p for p in walker.problems if "surprise" in p]), 4,
+            f"the walker did not descend into all the composed objects: {walker.problems}",
         )
 
     def test_the_guard_actually_catches_a_key_under_a_nullable_object(self):

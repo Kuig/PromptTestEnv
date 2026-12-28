@@ -117,7 +117,7 @@ def register_tools(mcp: "FastMCP") -> None:
             }
 
         `group_clusters` edits the optional group_clusters.json, which configures
-        the report's efficiency frontiers: clusters are matched by `name`, and a
+        the report's efficiency frontiers and score tables: clusters are matched by `name`, and a
         null value removes an option so it is inherited again.
 
         An unknown key is an error, not a no-op, so a typo is never silent.

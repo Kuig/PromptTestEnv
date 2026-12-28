@@ -307,5 +307,43 @@ class TestCandidateRole(unittest.TestCase):
                 warn.assert_called_once()
 
 
+class TestRanking(unittest.TestCase):
+    def _panels(self, rows, candidates, **config):
+        return fr.build_panels(candidates, rows, fr.GroupClusters(**config))
+
+    def test_means_of_group_means_match_the_overall_panel(self):
+        """G1 holds three tests and G2 one: pooling them would weigh G1 more."""
+        rows = [_row(f"t{i}", "G1", {"A": _perf([10], times=[1])}) for i in range(3)]
+        rows.append(_row("t9", "G2", {"A": _perf([4], times=[5])}))
+        panels = self._panels(rows, [_cand("A")])
+        row, point = panels.ranking[0], panels.overall.points[0]
+        self.assertEqual((row.task, row.time, row.n), (7, 3, 2))
+        self.assertEqual((point.y, point.x), (7, 3))
+
+    def test_ties_at_two_decimals_share_a_rank_and_the_next_one_skips(self):
+        rows = [_row("t", "G", {
+            "Low": _perf([5]), "A": _perf([8.001]), "B": _perf([8.004]), "None": _perf([-1]),
+        })]
+        ranking = self._panels(rows, [_cand(n) for n in ("None", "Low", "A", "B")]).ranking
+        self.assertEqual([(r.rank, r.candidate) for r in ranking],
+                         [(1, "A"), (1, "B"), (3, "Low"), (-1, "None")])
+        self.assertEqual((ranking[-1].task, ranking[-1].n), (-1.0, 0))
+
+    def test_excluded_candidates_are_ranked_but_not_plotted(self):
+        rows = [_row("t", "G", {"A": _perf([8]), "B": _perf([9], times=[2.0])})]
+        panels = self._panels(rows, [_cand("A"), _cand("B")], exclude_candidates=["B"])
+        self.assertEqual([r.candidate for r in panels.ranking], ["B", "A"])
+        self.assertEqual(panels.ranking[0].time, 2.0)
+        self.assertEqual(_names(panels.overall.points), ["A"])
+
+    def test_include_score_tables_is_read_and_checked(self):
+        self.assertTrue(fr.GroupClusters.from_dict({}).include_score_tables)
+        config = fr.GroupClusters.from_dict({"include_score_tables": False})
+        self.assertFalse(config.include_score_tables)
+        self.assertFalse(fr.build_panels([], [], config).include_score_tables)
+        errors, _ = fr.check_group_clusters({"include_score_tables": "no"})
+        self.assertEqual(errors, ["'include_score_tables' must be true or false."])
+
+
 if __name__ == "__main__":
     unittest.main()

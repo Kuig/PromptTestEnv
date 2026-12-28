@@ -440,6 +440,58 @@ class TestRunProject(LoggerResetTestCase):
         self.assertEqual(mock_gen.call_args.args[5], frozenset())
         self.assertEqual(mock_eval.call_args.args[4], frozenset())
 
+    def _seed_verdict(self, content, *after):
+        """A finished, healthy run whose log ends with this verdict."""
+        key = self._seed_failed_run(with_verdict=False)
+        self._append(self._repaired_gen(key[0]), self._good_eval(key[0]),
+                     {"type": "verdict", "content": content}, *after)
+        return key
+
+    def _grouped(self, final, group="group text"):
+        return json.dumps({"is_grouped": True, "global_verdict": final,
+                           "groups": [{"group_name": "G", "verdict": group}]})
+
+    def test_a_stored_verdict_with_an_empty_final_is_completed_from_its_groups(self):
+        self._seed_verdict(self._grouped(""))
+        _, _, mock_verdict = self._run_with_mocks()
+        mock_verdict.assert_called_once()
+        self.assertEqual(mock_verdict.call_args.kwargs["known_group_verdicts"], {"G": "group text"})
+
+    def test_its_groups_are_not_trusted_once_the_results_moved(self):
+        key = self._seed_verdict(self._grouped(""))
+        self._append(self._good_eval(key[0]))
+        _, _, mock_verdict = self._run_with_mocks()
+        mock_verdict.assert_called_once()
+        self.assertIsNone(mock_verdict.call_args.kwargs["known_group_verdicts"])
+
+    def test_a_whole_stored_verdict_is_still_resumed(self):
+        self._seed_verdict(self._grouped("final text"))
+        self._run_with_mocks()[2].assert_not_called()
+
+    def test_group_verdicts_are_logged_as_they_come_and_offered_back(self):
+        self._seed_verdict("", {"type": "group_verdict", "group": "G", "payload_hash": "h",
+                                "content": "text"})
+        _, _, mock_verdict = self._run_with_mocks()
+        kwargs = mock_verdict.call_args.kwargs
+        self.assertEqual(kwargs["stored_group_verdicts"], {"h": "text"})
+        kwargs["save_group_verdict"]("G2", "h2", "more")
+        last = (Path(self.project_dir) / "progress.jsonl").read_text("utf-8").splitlines()[-1]
+        self.assertEqual(json.loads(last), {"type": "group_verdict", "group": "G2",
+                                            "payload_hash": "h2", "content": "more"})
+
+    def test_render_only_warns_about_an_empty_verdict(self):
+        for content in ("", self._grouped("")):
+            with self.subTest(content=content):
+                self._seed_verdict(content)
+                before = (Path(self.project_dir) / "progress.jsonl").read_bytes()
+                with patch("prompttestenv.runner.generate_verdict") as mock_verdict, \
+                        patch("prompttestenv.logger.log_warning") as warn:
+                    result = render_from_progress(self.project_dir, output_mode="html")
+                mock_verdict.assert_not_called()
+                self.assertIn("HTML Report", result)
+                self.assertTrue(any("empty part" in c.args[0] for c in warn.call_args_list))
+                self.assertEqual((Path(self.project_dir) / "progress.jsonl").read_bytes(), before)
+
     def test_a_retry_regenerates_the_stored_verdict(self):
         """The stored verdict describes the placeholders this run just replaced."""
         self._seed_failed_run()

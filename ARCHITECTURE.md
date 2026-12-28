@@ -78,7 +78,8 @@ and then produces output; `analyze_project` runs the third phase alone;
 
 Then `runner.py` computes the efficiency frontiers once (`frontier.py`, from the
 results and the optional `group_clusters.json`), `verdict.py` has a judge LLM
-write the report body with those frontiers in its payload, and `reporting.py` or
+write the report body with those frontiers, and the overall ranking computed
+beside them, in its payload, and `reporting.py` or
 `json_report.py` renders it with the same frontiers.
 
 ### Modules
@@ -251,7 +252,7 @@ to describe.
 
 **Resume.** `progress.jsonl` is append-only, one JSON object per line. Line 1 is
 a `meta` record holding the config hash; every later line is a `gen`, `eval`,
-`reasoning` or `verdict` event. All three phases key their completed work by
+`reasoning`, `group_verdict` or `verdict` event. All three phases key their completed work by
 `(candidate, test, repetition)` and skip anything already present, restoring its
 data from the log instead of re-calling the model. A hash mismatch renames the
 file to `progress.jsonl.bak` and refuses to resume silently.

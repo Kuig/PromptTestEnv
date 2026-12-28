@@ -151,6 +151,7 @@ def _sync_draft() -> None:
 _CLUSTER_EMPTY_VALUES = {
     "defaults": {},
     "include_in_verdict": True,
+    "include_score_tables": True,
     "exclude_candidates": [],
     "clusters": [],
 }
@@ -441,6 +442,9 @@ def _harvest_clusters() -> None:
     key = _skey("gcl:include")
     if key in state:
         doc["include_in_verdict"] = bool(state[key])
+    key = _skey("gcl:tables")
+    if key in state:
+        doc["include_score_tables"] = bool(state[key])
     key = _skey("gcl:exclude")
     if key in state:
         doc["exclude_candidates"] = list(state[key])
@@ -1407,6 +1411,15 @@ with tab_clusters:
                     key=_skey("gcl:include"))
     else:
         st.caption("`include_in_verdict` in the file is not true/false: fix it by hand.")
+
+    tables = clusters_doc.get("include_score_tables", True)
+    if isinstance(tables, bool):
+        st.checkbox("Show the computed score tables", value=tables, key=_skey("gcl:tables"),
+                    help="The score tables beside the verdicts in the HTML report, and the overall "
+                         "ranking the final verdict receives. Turn it off when the candidates are "
+                         "not being compared.")
+    else:
+        st.caption("`include_score_tables` in the file is not true/false: fix it by hand.")
 
     excluded = clusters_doc.get("exclude_candidates", [])
     if isinstance(excluded, list) and all(isinstance(c, str) for c in excluded):

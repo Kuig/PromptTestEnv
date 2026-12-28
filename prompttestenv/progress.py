@@ -336,6 +336,11 @@ class ProgressState:
     stale_eval_keys: frozenset[RunKey] = frozenset()
     stale_reasoning_keys: frozenset[RunKey] = frozenset()
     stale_verdict: bool = False
+    # Group verdicts already paid for, by the hash of the request that produced
+    # them (verdict.payload_hash). Keyed by request rather than by group name so
+    # that none of the staleness above applies: a group whose results changed
+    # asks a different question, and simply finds no entry.
+    group_verdicts: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(
@@ -385,6 +390,7 @@ class ProgressState:
         gen_events: dict[RunKey, dict] = {}
         eval_events: dict[RunKey, dict] = {}
         reasoning_events: dict[RunKey, dict] = {}
+        group_verdicts: dict[str, str] = {}
         # Line ordinals of the NEWEST line of each kind, per key. Only ever
         # compared with each other, so the gaps an unparseable line leaves in
         # the numbering are harmless. See the class docstring for what they
@@ -456,6 +462,8 @@ class ProgressState:
                         elif event["type"] == "verdict":
                             verdict = event["content"]
                             verdict_line = position
+                        elif event["type"] == "group_verdict":
+                            group_verdicts[event["payload_hash"]] = event["content"]
                     except (json.JSONDecodeError, TypeError, KeyError):
                         # Broken lines at the end of file (crash mid-write),
                         # and events missing a key this reader needs. Skipping
@@ -499,4 +507,5 @@ class ProgressState:
             stale_eval_keys=stale_eval_keys,
             stale_reasoning_keys=stale_reasoning_keys,
             stale_verdict=stale_verdict,
+            group_verdicts=group_verdicts,
         )

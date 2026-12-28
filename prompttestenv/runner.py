@@ -13,7 +13,7 @@ from prompttestenv.verdict import generate_verdict, evaluate_best_candidate_fast
 from prompttestenv.generation import run_generation_phase
 from prompttestenv.reporting import generate_html_report
 from prompttestenv.json_report import generate_json_report
-from prompttestenv.models import TestCaseResult, CandidatePerformance, Candidate, TestCase, JudgeConfig, GlobalCriteria, OUTPUT_MODES, apply_eval_event, apply_gen_event, parse_grouped_verdict
+from prompttestenv.models import TestCaseResult, CandidatePerformance, Candidate, TestCase, JudgeConfig, GlobalCriteria, OUTPUT_MODES, apply_eval_event, apply_gen_event, is_incomplete_verdict, parse_grouped_verdict
 from prompttestenv.progress import ProgressState, append_event, failed_eval_keys, failed_gen_keys
 import prompttestenv.projectio as pio
 
@@ -103,6 +103,7 @@ def _generate_output(
     global_criteria: GlobalCriteria,
     progress_state: ProgressState,
     verdict_is_stale: bool = False,
+    known_group_verdicts: dict[str, str] | None = None,
 ) -> str:
     """Generate the final benchmark report.
 
@@ -120,6 +121,7 @@ def _generate_output(
             responses and then publish the verdict written about the
             placeholders. The new verdict event supersedes the old one, since
             ProgressState.load keeps the last line for a key.
+        known_group_verdicts: Passed through to generate_verdict.
 
     Returns:
         Path to the report or a summary string.
@@ -129,18 +131,30 @@ def _generate_output(
 
     frontiers = _build_frontiers(project_dir, candidates, results)
 
-    if progress_state.verdict and not verdict_is_stale:
+    # "is not None", so that an empty verdict an older log stored is rendered as
+    # it is by `render` rather than bought again.
+    if progress_state.verdict is not None and not verdict_is_stale:
         verdict = progress_state.verdict
         logger.log_info("Verdict resumed from log.")
     else:
-        verdict = generate_verdict(candidates, results, project_dir, judge_config, frontiers)
+        verdict = generate_verdict(
+            candidates, results, project_dir, judge_config, frontiers,
+            stored_group_verdicts=progress_state.group_verdicts,
+            known_group_verdicts=known_group_verdicts,
+            # Saved one by one, so that a failure further on does not cost the
+            # group verdicts already paid for.
+            save_group_verdict=lambda group, request_hash, text: append_event(project_dir, {
+                "type": "group_verdict", "group": group,
+                "payload_hash": request_hash, "content": text,
+            }),
+        )
         if verdict is None:
             # Deliberately not logged as a verdict event: generation and
             # evaluation are already saved, so the run is resumable and the
             # judge can be retried once the cause is fixed.
             return (
-                "Error: the verdict judge produced nothing. The run is intact, so fix "
-                "the cause and re-run 'prompttestenv render' to retry just the verdict."
+                "Error: the verdict could not be completed. The run is intact, so fix the "
+                "cause and run the project again: only the missing verdict calls are made."
             )
         append_event(project_dir, {"type": "verdict", "content": verdict})
 
@@ -450,10 +464,24 @@ def run_project(
     # verdict. The in-process half stays as a safety net for the day that
     # reload moves or goes away: relying on process-local state alone is
     # exactly how this bug got here.
+    results_moved = progress_state.stale_verdict or bool(redo_gen or redo_eval)
+    incomplete = progress_state.verdict is not None and is_incomplete_verdict(progress_state.verdict)
+    known_group_verdicts = None
+    if incomplete and output_mode != "winner_only":
+        logger.log_warning("The stored verdict has an empty part. Writing it again.")
+        if not results_moved:
+            # The results are the ones those groups were written about, so only
+            # what is empty has to be bought. Logs written since carry
+            # group_verdict events, which make the same call by request hash.
+            grouped = parse_grouped_verdict(progress_state.verdict) or {}
+            known_group_verdicts = {
+                g["group_name"]: g["verdict"] for g in grouped.get("groups", []) if g["verdict"].strip()
+            }
     return _generate_output(
         output_mode, candidates, results, project_dir, judge_config, global_criteria,
         progress_state,
-        verdict_is_stale=progress_state.stale_verdict or bool(redo_gen or redo_eval),
+        verdict_is_stale=results_moved or incomplete,
+        known_group_verdicts=known_group_verdicts,
     )
 
 
@@ -606,7 +634,12 @@ def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
             "Run the project again to have it written from what the log holds now."
         )
 
-    if progress_state.verdict:
+    if progress_state.verdict is not None:
+        if is_incomplete_verdict(progress_state.verdict):
+            logger.log_warning(
+                "The stored verdict has an empty part and is rendered as it is. "
+                "Run the project again to have it completed."
+            )
         return _generate_output(
             output_mode, candidates, results, project_dir, judge_config, global_criteria, progress_state
         )

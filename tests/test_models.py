@@ -23,6 +23,7 @@ from prompttestenv.models import (
     attachment_paths,
     calculate_stats,
     compute_cost_per_point,
+    is_incomplete_verdict,
     project_name,
 )
 from testutils import LoggerResetTestCase
@@ -717,6 +718,24 @@ class TestConfigWriters(unittest.TestCase):
         first = self._raw("candidates.json")
         Candidate.save_all(self.project_dir, json.loads(first))
         self.assertEqual(self._raw("candidates.json"), first)
+
+
+class TestIsIncompleteVerdict(unittest.TestCase):
+    def _grouped(self, group="text", final="text"):
+        return json.dumps({
+            "is_grouped": True, "groups": [{"group_name": "G", "verdict": group}],
+            "global_verdict": final,
+        })
+
+    def test_any_empty_part_counts(self):
+        for text in ("", "  \n", self._grouped(final=""), self._grouped(group=" ")):
+            with self.subTest(text=text):
+                self.assertTrue(is_incomplete_verdict(text))
+
+    def test_whole_verdicts(self):
+        for text in ("Plain.", self._grouped()):
+            with self.subTest(text=text):
+                self.assertFalse(is_incomplete_verdict(text))
 
 
 if __name__ == "__main__":

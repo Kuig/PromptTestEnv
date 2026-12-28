@@ -204,6 +204,7 @@ def get_llm_response(
     disable_safety: bool = False,
     max_response_timeout_seconds: float | None = None,
     max_retries: int = 5,
+    max_tokens: int | None = None,
 ) -> LlmResult:
     """Route an LLM generation request to the appropriate provider via UnifiedAiClient.
 
@@ -238,6 +239,10 @@ def get_llm_response(
             giving up. Defaults to 5 for judge/verdict/reasoning calls;
             candidate generation passes 0 so a failure surfaces immediately
             instead of being retried on the measured clock.
+        max_tokens: Output cap, thinking included where the provider bills the
+            two together. None sends none and leaves the client's own default
+            in place, which is what every measured call must keep doing: only
+            the verdict judge sets it (see verdict.VERDICT_MAX_TOKENS).
 
     Returns:
         An LlmResult. Its reasoning_text is the thinking transcript when the
@@ -279,6 +284,8 @@ def get_llm_response(
     )
     if max_response_timeout_seconds is not None:
         call_kwargs["timeout"] = _buffered_provider_timeout(max_response_timeout_seconds)
+    if max_tokens is not None:
+        call_kwargs["max_tokens"] = max_tokens
 
     response = call_ai(**call_kwargs)
     return LlmResult(

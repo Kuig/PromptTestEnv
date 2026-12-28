@@ -27,6 +27,7 @@ from prompttestenv.verdict import (
     _source_cell,
     DEBUG_DIR,
     DEFAULT_DEBUG_FILENAME,
+    VERDICT_MAX_TOKENS,
     _build_summary_data,
     _format_reasoning_profile,
     _sanitize_filename_part,
@@ -807,7 +808,7 @@ class TestFrontierInVerdict(unittest.TestCase):
         self.assertNotIn(", role ", prompt)
         self.assertEqual(prompt.count("# EFFICIENCY FRONTIER"), 1)
 
-    def test_group_payloads_carry_their_own_panel_and_the_global_call_the_cross_group_ones(self):
+    def test_group_payloads_carry_their_own_panel_and_the_global_call_the_ranking(self):
         from prompttestenv.frontier import ClusterSpec, GroupClusters, PanelOptions, build_panels
         frontiers = build_panels(self.candidates, self.results, GroupClusters(
             clusters=[ClusterSpec("Both", ["G1", "G2"], PanelOptions(threshold=6))],
@@ -820,13 +821,56 @@ class TestFrontierInVerdict(unittest.TestCase):
         self.assertNotIn("Groups", calls[0].kwargs["user_prompt"].split("# TEST RESULTS")[0])
 
         glob = calls[2].kwargs
-        self.assertIn("# EFFICIENCY FRONTIER: All tests", glob["user_prompt"])
-        both = glob["user_prompt"][glob["user_prompt"].index("# EFFICIENCY FRONTIER: Both, role candidate"):]
-        self.assertIn("listing scores > 6", both)
-        self.assertNotIn("Fast", both.split("---")[0])
+        self.assertNotIn("# EFFICIENCY FRONTIER", glob["user_prompt"])
         self.assertLess(glob["user_prompt"].index("# GROUP VERDICTS"),
-                        glob["user_prompt"].index("# EFFICIENCY FRONTIER"))
-        self.assertIn("EFFICIENCY FRONTIER tables are computed", glob["system_instruction"])
+                        glob["user_prompt"].index("# OVERALL RANKING (computed)"))
+        self.assertEqual(self._ranking(glob["user_prompt"]), [
+            ["Rank", "Candidate", "Role", "Task", "Global", "Time", "Frontier"],
+            ["1", "Ref", "baseline", "9.50", "10.00", "0.50s", "yes"],
+            ["2", "Slow", "candidate", "9.00", "10.00", "30.00s", "yes"],
+            ["3", "Fast", "candidate", "5.00", "10.00", "1.00s", "yes"],
+        ])
+        self.assertIn("Frontier column of an OVERALL RANKING", glob["system_instruction"])
+
+    @staticmethod
+    def _ranking(prompt):
+        table = prompt.split("# OVERALL RANKING (computed)")[1].split("\n---\n")[0]
+        rows = [[c.strip() for c in line.strip("|").split("|")]
+                for line in table.splitlines() if line.startswith("|")]
+        return [rows[0], *rows[2:]]
+
+    def _final_call(self, **config):
+        from prompttestenv.frontier import GroupClusters, build_panels
+        frontiers = build_panels(self.candidates, self.results, GroupClusters(**config))
+        return self._run(grouped=True, frontiers=frontiers)[2].kwargs
+
+    def test_ranking_without_frontiers_keeps_time_only(self):
+        from prompttestenv.frontier import PanelOptions
+        call = self._final_call(include_in_verdict=False, defaults=PanelOptions(x_axis="out_tokens"))
+        self.assertEqual(self._ranking(call["user_prompt"])[0],
+                         ["Rank", "Candidate", "Task", "Global", "Time"])
+        self.assertNotIn("Frontier", call["user_prompt"])
+        self.assertNotIn("OVERALL RANKING", call["system_instruction"])
+
+    def test_a_token_axis_adds_its_column_beside_time(self):
+        from prompttestenv.frontier import PanelOptions
+        self.candidates[2] = Candidate(name="Ref", provider="ollama", model="m")
+        call = self._final_call(defaults=PanelOptions(x_axis="out_tokens"), exclude_candidates=["Ref"])
+        self.assertEqual(self._ranking(call["user_prompt"]), [
+            ["Rank", "Candidate", "Task", "Global", "Time", "Out tok", "Frontier"],
+            ["1", "Ref", "9.50", "10.00", "0.50s", "N/A", "N/A"],
+            ["2", "Slow", "9.00", "10.00", "30.00s", "10", "yes"],
+            ["3", "Fast", "5.00", "10.00", "1.00s", "10", "no"],
+        ])
+
+    def test_partial_coverage_is_spelled_out(self):
+        self.results[1].candidates_perf["Fast"].scores = [-1]
+        self.assertIn("others: Fast (1/2).", self._final_call()["user_prompt"])
+
+    def test_score_tables_off_sends_only_the_group_verdicts(self):
+        call = self._final_call(include_score_tables=False)
+        self.assertNotIn("OVERALL RANKING", call["user_prompt"] + call["system_instruction"])
+        self.assertNotIn("Frontier", call["user_prompt"])
 
     def test_include_in_verdict_false_sends_none(self):
         from prompttestenv.frontier import GroupClusters, build_panels
@@ -947,6 +991,89 @@ class TestVerdictReadsTheClientResult(unittest.TestCase):
                 self.candidates, self.results, self.project_dir, self.judge_config
             )
         self.assertIsNone(result, "a stale tuple stub must not silently pass")
+
+
+class TestVerdictOutputLimit(unittest.TestCase):
+    """The cap, and what happens when a reply is empty or reaches it."""
+
+    def setUp(self):
+        self.project_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
+        self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
+        self.candidates = [Candidate(name="A", provider="google", model="m")]
+        self.results = [_make_result("A", 8.0), _make_result("A", 4.0)]
+        self.results[0].group, self.results[1].group = "G1", "G2"
+        self.jc = JudgeConfig()
+        self.jc.group_verdicts = True
+        self.jc.verdict_judge.provider = "anthropic"
+        self.jc.verdict_judge.verdict_template = "INSTRUCTIONS"
+        self.jc.verdict_judge.global_verdict_template = "GLOBAL INSTRUCTIONS"
+        self.jc.global_criteria = GlobalCriteria(mode="none")
+        self.saved = {}
+
+    def _run(self, *replies, **kwargs):
+        """Returns (result, number of judge calls, warnings, errors)."""
+        with patch("prompttestenv.verdict.get_llm_response", side_effect=list(replies)) as mock_llm, \
+                patch("prompttestenv.logger.log_warning") as warn, \
+                patch("prompttestenv.logger.log_error") as error:
+            result = generate_verdict(
+                self.candidates, self.results, self.project_dir, self.jc,
+                save_group_verdict=lambda g, h, text: self.saved.__setitem__(h, text), **kwargs)
+        self.calls = mock_llm.call_args_list
+        return (result, mock_llm.call_count,
+                [c.args[0] for c in warn.call_args_list], [c.args[0] for c in error.call_args_list])
+
+    def test_every_call_is_capped_on_anthropic_only(self):
+        ok = [LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text="final")]
+        self._run(*ok)
+        self.assertEqual({c.kwargs["max_tokens"] for c in self.calls}, {VERDICT_MAX_TOKENS})
+        self.jc.verdict_judge.provider = "google"
+        self._run(*ok)
+        self.assertEqual({c.kwargs["max_tokens"] for c in self.calls}, {None})
+
+    def test_a_truncated_group_is_named_used_and_not_saved_for_reuse(self):
+        cut = LlmResult(text="g2 cut", output_tokens=2000, reasoning_tokens=VERDICT_MAX_TOKENS - 2000)
+        result, _, warnings, _ = self._run(LlmResult(text="g1"), cut, LlmResult(text="final"))
+        self.assertEqual(json.loads(result)["groups"][1]["verdict"], "g2 cut")
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'G2'", warnings[0])
+        self.assertEqual(list(self.saved.values()), ["g1"])
+
+    def test_no_truncation_is_guessed_where_no_cap_was_sent(self):
+        self.jc.verdict_judge.provider = "ollama"
+        big = LlmResult(text="x", output_tokens=10 * VERDICT_MAX_TOKENS)
+        self.assertEqual(self._run(big, big, big)[2], [])
+
+    def test_an_empty_group_fails_the_verdict_at_once(self):
+        result, calls, _, errors = self._run(LlmResult(text="g1"), LlmResult(text=" "))
+        self.assertIsNone(result)
+        self.assertEqual(calls, 2)
+        self.assertIn("'G2'", errors[0])
+
+    def test_an_empty_ungrouped_verdict_is_a_failure(self):
+        self.jc.group_verdicts = False
+        self.assertIsNone(self._run(LlmResult(text=""))[0])
+
+    def test_after_an_empty_final_only_the_final_is_bought_again(self):
+        self.assertIsNone(self._run(LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text=""))[0])
+        result, calls, _, _ = self._run(LlmResult(text="final"), stored_group_verdicts=dict(self.saved))
+        self.assertEqual(calls, 1)
+        data = json.loads(result)
+        self.assertEqual([g["verdict"] for g in data["groups"]], ["g1", "g2"])
+        self.assertEqual(data["global_verdict"], "final")
+
+    def test_a_changed_score_buys_only_its_own_group_again(self):
+        self._run(LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text=""))
+        self.results[1].candidates_perf["A"].scores = [5.0]
+        result, calls, _, _ = self._run(LlmResult(text="g2 new"), LlmResult(text="final"),
+                                        stored_group_verdicts=dict(self.saved))
+        self.assertEqual(calls, 2)
+        self.assertEqual([g["verdict"] for g in json.loads(result)["groups"]], ["g1", "g2 new"])
+
+    def test_known_groups_are_taken_by_name(self):
+        result, calls, _, _ = self._run(LlmResult(text="g2"), LlmResult(text="final"),
+                                        known_group_verdicts={"G1": "old g1"})
+        self.assertEqual(calls, 2)
+        self.assertEqual([g["verdict"] for g in json.loads(result)["groups"]], ["old g1", "g2"])
 
 
 if __name__ == "__main__":

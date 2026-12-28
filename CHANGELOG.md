@@ -24,14 +24,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and models are placeholders, as in every example.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
   adapt one in the project editor, and which file or test shows which feature.
+- Computed score tables in the HTML report. Beside each group's frontier (or
+  the overall one, without `group_verdicts`), one row per candidate with task
+  score and SD, global score, time, output and thinking tokens; under the final
+  verdict, the mean task score of every candidate in every group.
+- `include_score_tables` in `group_clusters.json` (default `true`). `false`
+  removes those tables and the final verdict's overall ranking, for projects
+  whose candidates are not competing. Editable in the project editor.
+- `group_aggregate` and `ranking` in the JSON report (`schema_version` 1.2).
+- Group verdicts are saved to `progress.jsonl` as they are written, so a run
+  whose verdict failed halfway buys only the missing ones.
 
 ### Changed
 
+- The final verdict receives an `# OVERALL RANKING (computed)` table (rank, task
+  and global score, time, and whether the candidate is on the "All tests"
+  frontier) in place of the "All tests" and cluster `# EFFICIENCY FRONTIER`
+  sections. Group verdicts still receive their own frontier.
+- Verdict calls on `anthropic` ask for up to 32000 output tokens instead of the
+  client's default of 8192, which counts thinking too. Candidates and the other
+  judges are unaffected.
 - The verdict debug files (`verdict_prompt_debug*.txt`, the exact payload each
   verdict call received) are written under the project's `Report/` folder
   instead of the project root. They keep their fixed names, so each run still
   overwrites the previous one's. Files left in the project root by earlier
   runs are not moved or deleted.
+
+### Fixed
+
+- An empty verdict, group or final, is a failure and is no longer stored as a
+  valid one. `run` completes a stored verdict that has an empty part, reusing
+  its group verdicts, and `render` warns about it.
+- A verdict that reaches the output limit logs a warning naming its group
+  instead of being cut short silently.
+- The error shown when the verdict fails says to run the project again. It
+  suggested `render`, which never calls the verdict judge.
 
 ## [0.3.0] - 2026-12-04
 

@@ -55,6 +55,18 @@
         table.frontier-table th, table.frontier-table td { padding: 4px 10px; position: static; }
         table.frontier-table td + td { text-align: right; font-family: monospace; }
         .frontier-note { font-size: 0.8em; color: #6c757d; font-style: italic; }
+        /* Computed score tables beside the verdicts (reporting.py). */
+        .score-row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+        .score-row > .frontier-figure { flex: 1 1 460px; }
+        .score-row > .score-scroll { flex: 1 1 460px; }
+        .score-scroll { overflow-x: auto; margin: 14px 0; min-width: 0; }
+        table.score-table { table-layout: auto; width: auto; margin: 0; box-shadow: none; border-radius: 0; font-size: 0.8em; }
+        table.score-table caption { text-align: left; color: #5a5955; padding-bottom: 6px; }
+        table.score-table th, table.score-table td { padding: 5px 10px; position: static; vertical-align: middle; }
+        table.score-table td + td { text-align: right; font-family: monospace; white-space: nowrap; }
+        table.score-table th:first-child, table.score-table td:first-child { position: sticky; left: 0; z-index: 1; background: #f8f9fa; white-space: nowrap; }
+        table.score-matrix th { min-width: 62px; word-wrap: normal; }
+        table.score-matrix th + th { text-align: right; }
         .role-badge { background: #e2e3e5; color: #41464b; border-radius: 10px; padding: 1px 8px; font-size: 0.8em; margin-left: 4px; }
     </style>
 </head>

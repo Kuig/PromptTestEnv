@@ -1,3 +1,4 @@
 {
-    "include_in_verdict": false
+    "include_in_verdict": false,
+    "include_score_tables": false
 }

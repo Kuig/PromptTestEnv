@@ -527,5 +527,24 @@ class TestProgressStateStaleness(LoggerResetTestCase):
         self.assertFalse(state.stale_verdict)
 
 
+class TestGroupVerdictEvents(unittest.TestCase):
+    def setUp(self):
+        self.project_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
+        self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
+
+    def test_indexed_by_request_hash_and_neutral_to_the_verdicts_staleness(self):
+        for event in (
+            {"type": "meta", "config_hash": calculate_config_hash(self.project_dir)},
+            _gen("answer"), _eval(),
+            {"type": "verdict", "content": "V"},
+            {"type": "group_verdict", "group": "G", "payload_hash": "h1", "content": "text"},
+            {"type": "group_verdict", "group": "G"},  # a broken line costs only itself
+        ):
+            append_event(self.project_dir, event)
+        state = ProgressState.load(self.project_dir, readonly=True)
+        self.assertEqual(state.group_verdicts, {"h1": "text"})
+        self.assertFalse(state.stale_verdict)
+
+
 if __name__ == "__main__":
     unittest.main()

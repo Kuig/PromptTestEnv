@@ -46,7 +46,8 @@ from prompttestenv.reasoning import aggregate_reasoning_stats
 
 
 # 1.1: `frontiers`, and `role` on every configured candidate.
-JSON_SCHEMA_VERSION = "1.1"
+# 1.2: `group_aggregate` and `ranking`.
+JSON_SCHEMA_VERSION = "1.2"
 
 
 def _stat_block(values: list) -> dict:
@@ -172,6 +173,33 @@ def _frontiers_block(frontiers: FrontierPanels) -> dict:
         "groups": [_panel_block(p) for p in frontiers.groups],
         "clusters": [_panel_block(p) for p in frontiers.clusters],
     }
+
+
+def _group_aggregate_block(frontiers: FrontierPanels) -> list[dict]:
+    """Every candidate's pooled figures in each group, as the HTML tables show them."""
+    return [
+        {
+            "group": group,
+            "candidates": {name: _perf_block(perf) for name, perf in stats.items()},
+        }
+        for group, stats in frontiers.group_stats.items()
+    ]
+
+
+def _ranking_block(frontiers: FrontierPanels) -> list[dict]:
+    """The overall ranking, best first: means of the per-group means."""
+    return [
+        {
+            "rank": row.rank,
+            "candidate": row.candidate,
+            "role": row.role,
+            "task": row.task,
+            "global_score": row.global_score,
+            "time": row.time,
+            "n": row.n,
+        }
+        for row in frontiers.ranking
+    ]
 
 
 def _active_global_criteria(global_criteria: GlobalCriteria) -> str:
@@ -360,6 +388,8 @@ def generate_json_report(
         "verdict": _verdict_block(verdict_text),
         "configuration": _configuration_block(candidates, global_criteria, judge_config),
         "aggregate": aggregate,
+        "group_aggregate": _group_aggregate_block(frontiers),
+        "ranking": _ranking_block(frontiers),
         "test_cases": test_cases,
         "frontiers": _frontiers_block(frontiers),
     }

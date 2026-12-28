@@ -12,6 +12,7 @@ from prompttestenv.models import (
     REASONING_DIMENSIONS,
     Candidate,
     CandidatePerformance,
+    calculate_stats,
     parse_grouped_verdict,
     pool_by_candidate,
     project_name,
@@ -200,6 +201,79 @@ def md_to_html(md_text):
     return output
 
 
+def _stat_cell(values: list, form: str, unit: str = "", with_std: bool = False) -> str:
+    """One measured quantity as a table cell, "N/A" when nothing measured it.
+
+    Reads the raw list rather than the record's *_mean properties, whose
+    default for tokens and times is 0: here a 0 has to mean a measured zero.
+    """
+    mean, std = calculate_stats(values, default_val=-1.0)
+    text = f"{mean:{form}}{unit}"
+    if with_std:
+        text += f" &plusmn; {std:{form}}{unit}"
+    return f"<td>{render_measured(mean, text)}</td>"
+
+
+def render_score_table(
+    stats: dict[str, CandidatePerformance], caption: str,
+) -> str:
+    """The figures a verdict talks about, one row per candidate.
+
+    Args:
+        stats: Pooled records by candidate, from pool_by_candidate.
+        caption: Plain text naming what the records pool.
+
+    Returns:
+        The table's HTML.
+    """
+    rows = "".join(
+        f"<tr><td>{html.escape(name)}</td>"
+        + _stat_cell(perf.scores, ".2f", with_std=True)
+        + _stat_cell(perf.global_scores, ".2f")
+        + _stat_cell(perf.times, ".2f", "s")
+        + _stat_cell(perf.tokens, ",.0f")
+        + _stat_cell(perf.reasoning_tokens, ",.0f")
+        + "</tr>"
+        for name, perf in stats.items()
+    )
+    return (
+        f'<div class="score-scroll"><table class="score-table"><caption>{html.escape(caption)}</caption>'
+        "<thead><tr><th>Candidate</th><th>Task &plusmn; SD</th><th>Global</th><th>Time</th>"
+        f"<th>Out tok</th><th>Think tok</th></tr></thead><tbody>{rows}</tbody></table></div>"
+    )
+
+
+def render_group_matrix(frontiers: FrontierPanels) -> str:
+    """Mean task score of every candidate in every group, best overall first.
+
+    The overall mean comes right after the name, ahead of the groups, so it
+    stays in sight when a project with many groups makes the table scroll.
+    """
+    def score(value: float, note: str = "") -> str:
+        if value < 0:
+            return f"<td>{render_measured(value, '')}</td>"
+        return f'<td><span class="{get_badge_class(value)}">{value:.2f}</span>{note}</td>'
+
+    groups = frontiers.group_stats
+    rows = []
+    for row in frontiers.ranking:
+        # Same "(2/3)" the frontier plots use for a candidate some group lacks.
+        note = f" ({row.n}/{len(groups)})" if 0 < row.n < len(groups) else ""
+        rows.append(
+            f"<tr><td>{html.escape(row.candidate)}</td>" + score(row.task, note)
+            + "".join(score(stats[row.candidate].score_mean) for stats in groups.values())
+            + "</tr>"
+        )
+    headers = "".join(f"<th>{html.escape(name)}</th>" for name in groups)
+    return (
+        '<div class="score-scroll"><table class="score-table score-matrix">'
+        "<caption>Mean task score by group. Mean is the mean of the group means, so every "
+        "group weighs the same.</caption>"
+        f"<thead><tr><th>Candidate</th><th>Mean</th>{headers}</tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+    )
+
+
 def generate_html_report(
     project_dir: str,
     results: list[TestCaseResult],
@@ -239,6 +313,16 @@ def generate_html_report(
         frontiers = build_panels(candidates, results)
     verdict_data = parse_grouped_verdict(verdict_text)
     is_grouped = verdict_data is not None
+    show_tables = frontiers.include_score_tables
+
+    # One aggregation for every surface: the same pooled records the verdict
+    # payload reads. This used to be a second, hand-rolled copy returning raw
+    # dicts, which is why the cost-per-point figure could only live in the
+    # template instead of on the record it describes.
+    stats = pool_by_candidate(candidates, results)
+
+    def beside(figure: str, table: str) -> str:
+        return f'<div class="score-row">{figure}{table}</div>' if table else figure
 
     if is_grouped:
         verdict_html = ""
@@ -249,18 +333,28 @@ def generate_html_report(
             verdict_html += f"<details>\n<summary><strong>Verdict for Group: {group_name}</strong></summary>\n<div style='padding-top: 10px;'>\n"
             verdict_html += md_to_html(g["verdict"])
             # Looked up by name: a stored verdict may predate a group rename,
-            # and a group with no panel simply gets no plot.
+            # and a group with no panel simply gets no plot and no table.
             panel = frontiers.group_panel(str(g["group_name"]))
             if panel is not None:
-                verdict_html += render_panel_html(panel)
+                table = (
+                    render_score_table(frontiers.group_stats[panel.name], f"{panel.name}: every candidate")
+                    if show_tables else ""
+                )
+                verdict_html += beside(render_panel_html(panel), table)
             verdict_html += "\n</div>\n</details>\n<br>\n"
         verdict_html += "<details open>\n<summary><strong>Global Verdict</strong></summary>\n<div style='padding-top: 10px;'>\n"
         verdict_html += md_to_html(verdict_data["global_verdict"])
+        if show_tables:
+            verdict_html += render_group_matrix(frontiers)
         verdict_html += render_panel_html(frontiers.overall)
         verdict_html += "\n</div>\n</details>"
     else:
         verdict_html = md_to_html(verdict_text)
-        verdict_html += render_panel_html(frontiers.overall)
+        table = (
+            render_score_table(stats, "Every candidate, pooled across all test cases")
+            if show_tables else ""
+        )
+        verdict_html += beside(render_panel_html(frontiers.overall), table)
         # Groups without per-group verdicts still get their panels, folded
         # away: there is no verdict for each one to sit under.
         if len(frontiers.groups) > 1:
@@ -269,12 +363,7 @@ def generate_html_report(
                 + render_panels_grid(frontiers.groups) + "</details>"
             )
     frontier_clusters_html = render_panels_grid(frontiers.clusters) if frontiers.clusters else ""
-    
-    # One aggregation for every surface: the same pooled records the verdict
-    # payload reads. This used to be a second, hand-rolled copy returning raw
-    # dicts, which is why the cost-per-point figure could only live in the
-    # template instead of on the record it describes.
-    stats = pool_by_candidate(candidates, results)
+
     reasoning_stats = {
         name: aggregate_reasoning_stats(perf.reasoning_analyses)
         for name, perf in stats.items()

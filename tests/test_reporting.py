@@ -366,5 +366,64 @@ class TestReportStatsSurviveTheTemplate(unittest.TestCase):
         self.assertNotIn("n/a", content)
 
 
+class TestScoreTables(unittest.TestCase):
+    """The computed tables beside the verdicts."""
+
+    def setUp(self):
+        self.project_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
+        self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
+        self.candidates = [Candidate(name=n, provider="google", model="m") for n in ("Low<b>", "Top")]
+        self.results = []
+        for group, low, top in (("G&1", [2.0, 4.0], [9.0, 9.0]), ("G2", [-1, -1], [8.0, 8.0])):
+            row = TestCaseResult(test_id=group, prompt="p", criteria="c", group=group)
+            for name, scores in (("Low<b>", low), ("Top", top)):
+                row.candidates_perf[name] = CandidatePerformance(
+                    scores=scores, global_scores=[-1, -1], times=[1.0, 3.0],
+                    tokens=[-1, -1], reasoning_tokens=[0, 0],
+                )
+            self.results.append(row)
+
+    def _html(self, grouped=True, frontiers=None):
+        verdict = json.dumps({
+            "is_grouped": True, "groups": [{"group_name": "G&1", "verdict": "x"}],
+            "global_verdict": "y",
+        }) if grouped else "plain"
+        path = generate_html_report(
+            self.project_dir, self.results, self.candidates, verdict,
+            GlobalCriteria(mode="none"), JudgeConfig(), frontiers=frontiers,
+        )
+        return Path(path).read_text(encoding="utf-8")
+
+    def test_group_table_carries_every_figure_and_says_not_measured(self):
+        page = self._html()
+        self.assertIn("<td>Low&lt;b&gt;</td><td>3.00 &plusmn; 1.41</td><td>N/A</td><td>2.00s</td>"
+                      "<td>N/A</td><td>0</td>", page)
+        self.assertIn("G&amp;1: every candidate", page)
+
+    def test_final_matrix_is_ranked_and_marks_partial_coverage(self):
+        page = self._html()
+        matrix = page[page.index("score-matrix\">"):]
+        matrix = matrix[:matrix.index("</table>")]
+        self.assertLess(matrix.index("<td>Top"), matrix.index("<td>Low"))
+        self.assertIn(">8.50</span></td>", matrix)
+        self.assertIn(">3.00</span> (1/2)</td>", matrix)
+        self.assertIn("<td>N/A</td>", matrix)
+
+    def test_ungrouped_verdict_gets_one_pooled_table(self):
+        page = self._html(grouped=False)
+        self.assertEqual(page.count('<table class="score-table">'), 1)
+        self.assertNotIn('score-matrix">', page)
+        self.assertIn("pooled across all test cases", page)
+
+    def test_the_switch_removes_the_tables_and_keeps_the_plots(self):
+        from prompttestenv.frontier import GroupClusters, build_panels
+        frontiers = build_panels(self.candidates, self.results,
+                                 GroupClusters(include_score_tables=False))
+        for grouped in (True, False):
+            page = self._html(grouped, frontiers)
+            self.assertNotIn('<table class="score-table', page)
+            self.assertIn("frontier-svg", page)
+
+
 if __name__ == "__main__":
     unittest.main()

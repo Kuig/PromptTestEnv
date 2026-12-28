@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import traceback
+from collections.abc import Callable, Mapping
+from functools import partial
 
 import prompttestenv.logger as logger
 from prompttestenv.api import _strip_code_fence, get_llm_response
@@ -13,9 +16,11 @@ from prompttestenv.models import (
     CandidatePerformance,
     JudgeConfig,
     DEFAULT_GROUP,
+    NOT_MEASURED,
     REASONING_DIMENSIONS,
     REASONING_SCOPE_ALL,
     REASONING_SCOPE_BEST,
+    VerdictJudgeSettings,
     format_temperature,
     pool_by_candidate,
     render_measured,
@@ -24,6 +29,7 @@ from prompttestenv.frontier import (
     AXIS_COLUMNS,
     AXIS_LABELS,
     FRONT_LOWER,
+    X_AXIS_TIME,
     FrontierPanels,
     Panel,
     build_panels,
@@ -37,6 +43,17 @@ from prompttestenv.verdict_payload import _build_metadata, frontier_metadata
 # constant rather than a judge_config.json knob: it controls a local debugging
 # side effect, not anything about the benchmark itself.
 SAVE_PAYLOAD_DEBUG_FILES = True
+
+# Output cap of a verdict call, thinking included. Without one the client sends
+# Anthropic 8192, which a thinking model can spend before writing a word: that
+# is how verdicts came back cut short, or empty. Not higher, because a cap above
+# the model's own is refused, and some Claude 4 models stop at 32000.
+VERDICT_MAX_TOKENS = 32000
+
+# The providers for which the client imposes a cap of its own when none is
+# given. Everywhere else none is sent: the model's own limit applies, and a
+# number above it could be refused.
+_CAPPED_PROVIDERS = frozenset({"anthropic"})
 
 DEFAULT_DEBUG_FILENAME = "verdict_prompt_debug.txt"
 
@@ -470,6 +487,75 @@ def _format_role_frontier(panel: Panel, role: str, *, role_in_heading: bool) -> 
     return heading + _render_table(headers, rows).rstrip("\n")
 
 
+def _format_ranking_section(frontiers: FrontierPanels) -> tuple[str, bool]:
+    """Render the overall ranking the final verdict call receives.
+
+    Computed here rather than left to the judge, which would otherwise have to
+    average figures out of the group verdicts' prose. It stands in for the
+    cross-group frontier tables: the "All tests" one survives as the Frontier
+    column, which include_in_verdict: false removes together with the columns
+    that only serve to read it.
+
+    Args:
+        frontiers: The panels, from frontier.build_panels.
+
+    Returns:
+        The section, with no trailing newline, and whether it has the Frontier
+        column, which decides whether the metadata explains what a frontier is.
+    """
+    panel = frontiers.overall
+    x_axis = panel.options.x_axis
+    with_frontier = frontiers.include_in_verdict and bool(panel.points)
+    with_role = with_frontier and frontiers.multi_role
+    with_tokens = with_frontier and x_axis != X_AXIS_TIME
+    points = {p.candidate: p for p in panel.points}
+
+    headers = ["Rank", "Candidate"] + (["Role"] if with_role else []) + ["Task", "Global", "Time"]
+    if with_tokens:
+        headers.append(AXIS_COLUMNS[x_axis])
+    if with_frontier:
+        headers.append("Frontier")
+
+    rows = []
+    for row in frontiers.ranking:
+        point = points.get(row.candidate)
+        cells = [render_measured(row.rank, str(row.rank)), row.candidate]
+        if with_role:
+            cells.append(row.role)
+        cells += [
+            render_measured(row.task, f"{row.task:.2f}"),
+            render_measured(row.global_score, f"{row.global_score:.2f}"),
+            render_measured(row.time, format_axis_value(row.time, X_AXIS_TIME)),
+        ]
+        if with_tokens:
+            cells.append(format_axis_value(point.x, x_axis) if point else NOT_MEASURED)
+        if with_frontier:
+            cells.append(NOT_MEASURED if point is None else "yes" if point.on_front else "no")
+        rows.append(cells)
+
+    n_groups = len(frontiers.group_stats)
+    notes = [
+        "Every figure is the mean of the per-group means, so every group weighs the same. "
+        "Candidates are ordered by Task; equal scores share a rank. N/A means not measured."
+    ]
+    if with_frontier:
+        front = "lower" if panel.options.front == FRONT_LOWER else "upper"
+        notes.append(
+            f"Frontier: whether the candidate is on the {front} front of "
+            f"{AXIS_LABELS[x_axis]} vs mean task score; N/A when it is left out of the frontiers."
+        )
+    incomplete = [f"{r.candidate} ({r.n}/{n_groups})" for r in frontiers.ranking if r.n < n_groups]
+    if incomplete:
+        notes.append(
+            "Scored in only some of the groups, so not averaged over the same ones as the "
+            f"others: {', '.join(incomplete)}."
+        )
+    return (
+        "# OVERALL RANKING (computed)\n\n" + _render_table(headers, rows) + "\n" + "\n".join(notes),
+        with_frontier,
+    )
+
+
 def _build_summary_data(
     rows: list[TestCaseResult],
     candidates: list[Candidate],
@@ -559,6 +645,70 @@ def _build_summary_data(
     return metadata_text, summary_data
 
 
+def _verdict_max_tokens(provider: str) -> int | None:
+    """The output cap to ask for, or None where the client imposes none."""
+    return VERDICT_MAX_TOKENS if provider.lower() in _CAPPED_PROVIDERS else None
+
+
+def _call_verdict_judge(
+    judge_config: JudgeConfig, sys_prompt: str, prompt: str, label: str,
+) -> tuple[str, bool]:
+    """Make one verdict call and check that it came back whole.
+
+    The client does not expose why a reply stopped. For the capped providers
+    output_tokens + reasoning_tokens is the total that was billed, though, so
+    reaching the cap is the sign that the text was cut.
+
+    Args:
+        judge_config: JudgeConfig instance.
+        sys_prompt: Full system prompt.
+        prompt: Full user prompt.
+        label: What the call writes, for the log messages.
+
+    Returns:
+        ``(text, truncated)``: the reply with any wrapping code fence stripped,
+        "" when there was none, which is an error already logged.
+    """
+    vj = judge_config.verdict_judge
+    max_tokens = _verdict_max_tokens(vj.provider)
+    result = get_llm_response(
+        provider=vj.provider,
+        model_name=vj.model,
+        system_instruction=sys_prompt,
+        user_prompt=prompt,
+        temp=vj.temperature,
+        thinking=vj.thinking,
+        disable_safety=vj.disable_safety,
+        max_response_timeout_seconds=judge_config.max_response_timeout_seconds,
+        max_tokens=max_tokens,
+    )
+    text = _strip_code_fence(result.text.strip())
+    truncated = (
+        max_tokens is not None
+        and result.output_tokens + result.reasoning_tokens >= max_tokens
+    )
+    if truncated:
+        logger.log_warning(
+            f"The verdict judge reached its {max_tokens}-token output limit on the {label}: "
+            "the text is probably cut short."
+        )
+    if not text:
+        logger.log_error(f"The verdict judge returned no text for the {label}.")
+    return text, truncated
+
+
+def payload_hash(vj: VerdictJudgeSettings, sys_prompt: str, prompt: str) -> str:
+    """Identify a verdict request by everything that shapes its answer.
+
+    What lets a stored group verdict be reused safely: any change to the
+    results, the judge or the wording gives a different hash.
+    """
+    request = [
+        vj.provider, vj.model, vj.temperature, vj.thinking, vj.disable_safety, sys_prompt, prompt,
+    ]
+    return hashlib.sha256(json.dumps(request).encode("utf-8")).hexdigest()
+
+
 def _run_verdict_call(
     rows: list[TestCaseResult],
     candidates: list[Candidate],
@@ -568,6 +718,9 @@ def _run_verdict_call(
     project_dir: str,
     debug_filename: str = DEFAULT_DEBUG_FILENAME,
     frontier_panel: Panel | None = None,
+    label: str = "verdict",
+    stored: Mapping[str, str] | None = None,
+    save: Callable[[str, str], None] | None = None,
 ) -> str:
     """Build one verdict payload, call the verdict judge, return its response text.
 
@@ -602,9 +755,15 @@ def _run_verdict_call(
             global synthesis call) so group_verdicts: true does not leave
             every payload but the last overwritten on disk.
         frontier_panel: Passed through to _build_summary_data.
+        label: What the call writes, for the log messages.
+        stored: Texts already paid for, by payload_hash; a match is returned
+            instead of calling the judge.
+        save: Called with (payload_hash, text) for a new, complete reply. Not
+            for a truncated one: it is used now, but must not be reused.
 
     Returns:
-        The judge's response text, with any wrapping code fence stripped.
+        The judge's response text, with any wrapping code fence stripped, or
+        "" when it returned none.
     """
     vj = judge_config.verdict_judge
     metadata_text, summary_data = _build_summary_data(
@@ -619,17 +778,14 @@ def _run_verdict_call(
             filename=debug_filename,
         )
 
-    result = get_llm_response(
-        provider=vj.provider,
-        model_name=vj.model,
-        system_instruction=call_sys_prompt,
-        user_prompt=prompt,
-        temp=vj.temperature,
-        thinking=vj.thinking,
-        disable_safety=vj.disable_safety,
-        max_response_timeout_seconds=judge_config.max_response_timeout_seconds,
-    )
-    return _strip_code_fence(result.text.strip())
+    request_hash = payload_hash(vj, call_sys_prompt, prompt)
+    if stored and request_hash in stored:
+        logger.log_info(f"Resumed from log: {label}.")
+        return stored[request_hash]
+    text, truncated = _call_verdict_judge(judge_config, call_sys_prompt, prompt, label)
+    if save is not None and text and not truncated:
+        save(request_hash, text)
+    return text
 
 
 def generate_verdict(
@@ -638,13 +794,21 @@ def generate_verdict(
     project_dir: str,
     judge_config: JudgeConfig,
     frontiers: FrontierPanels | None = None,
+    stored_group_verdicts: Mapping[str, str] | None = None,
+    known_group_verdicts: Mapping[str, str] | None = None,
+    save_group_verdict: Callable[[str, str, str], None] | None = None,
 ) -> str | None:
     """Generate a final comparative verdict across all candidates.
 
     Each payload carries the efficiency frontier of what it covers: a group's
     own panel, or "All tests" for an ungrouped verdict. The global synthesis
-    call gets "All tests" plus every cluster panel, after the group verdicts.
-    group_clusters.json's include_in_verdict: false sends none of them.
+    call gets the overall ranking instead, after the group verdicts.
+    group_clusters.json's include_in_verdict: false sends no frontier, and its
+    include_score_tables: false no ranking.
+
+    An empty reply fails the whole verdict. The group verdicts written until
+    then are not lost: save_group_verdict receives each one as it is produced,
+    and handing them back through stored_group_verdicts resumes from there.
 
     Args:
         candidates: Resolved candidate configurations.
@@ -654,6 +818,13 @@ def generate_verdict(
         frontiers: The efficiency-frontier panels, from frontier.build_panels.
             None computes them with the default settings, as if the project
             had no group_clusters.json, exactly as the report renderers do.
+        stored_group_verdicts: Group verdicts by payload_hash, reused when the
+            request would be identical.
+        known_group_verdicts: Group verdicts by group name, reused as they are.
+            For a log whose stored verdict lacks only its final part: the
+            caller vouches that the results behind them have not changed.
+        save_group_verdict: Called with (group, payload_hash, text) after each
+            new group verdict. None saves nothing.
 
     Returns:
         Verdict text (Markdown, or JSON if grouped) from the verdict judge, or
@@ -663,19 +834,15 @@ def generate_verdict(
     logger.log_separator()
     logger.log_ai("Generating final verdict...")
 
-    v_provider = judge_config.verdict_judge.provider
-    v_model = judge_config.verdict_judge.model
-    v_judge_temp = judge_config.verdict_judge.temperature
-    thinking = judge_config.verdict_judge.thinking
-    sys_prompt = judge_config.verdict_judge.verdict_system_prompt
-    disable_safety = judge_config.verdict_judge.disable_safety
+    vj = judge_config.verdict_judge
+    sys_prompt = vj.verdict_system_prompt
 
     if frontiers is None:
         frontiers = build_panels(candidates, results)
     send_frontiers = frontiers.include_in_verdict
 
     try:
-        verdict_template = judge_config.verdict_judge.verdict_template
+        verdict_template = vj.verdict_template
         if not verdict_template:
             logger.log_error("No verdict template provided in judge_config.json.")
             return None
@@ -689,17 +856,28 @@ def generate_verdict(
             group_verdicts_list = []
 
             for group_name, group_results in groups.items():
-                logger.log_ai(f"Generating verdict for group: {group_name}...")
-                response_text = _run_verdict_call(
-                    group_results, candidates, judge_config, verdict_template,
-                    sys_prompt, project_dir,
-                    debug_filename=f"verdict_prompt_debug_group_{_sanitize_filename_part(group_name)}.txt",
-                    frontier_panel=frontiers.group_panel(group_name) if send_frontiers else None,
-                )
+                if known_group_verdicts and group_name in known_group_verdicts:
+                    logger.log_info(f"Resumed from log: verdict for group '{group_name}'.")
+                    response_text = known_group_verdicts[group_name]
+                else:
+                    logger.log_ai(f"Generating verdict for group: {group_name}...")
+                    response_text = _run_verdict_call(
+                        group_results, candidates, judge_config, verdict_template,
+                        sys_prompt, project_dir,
+                        debug_filename=f"verdict_prompt_debug_group_{_sanitize_filename_part(group_name)}.txt",
+                        frontier_panel=frontiers.group_panel(group_name) if send_frontiers else None,
+                        label=f"verdict for group '{group_name}'",
+                        stored=stored_group_verdicts,
+                        save=partial(save_group_verdict, group_name) if save_group_verdict else None,
+                    )
+                if not response_text:
+                    # Stop here: a verdict with a hole in it is not stored, and
+                    # the groups already written are saved for the next run.
+                    return None
                 group_verdicts_list.append({"group_name": group_name, "verdict": response_text})
 
             logger.log_ai("Generating global verdict...")
-            global_verdict_template = judge_config.verdict_judge.global_verdict_template
+            global_verdict_template = vj.global_verdict_template
             if not global_verdict_template:
                 logger.log_error(
                     "No global verdict template provided in judge_config.json."
@@ -714,18 +892,14 @@ def generate_verdict(
             # same heading in every project, so global_verdict_template is
             # just the trailer text (typically ANALYSIS INSTRUCTIONS) that
             # follows it, used verbatim rather than through str.format().
-            # The cross-group frontiers are the one set of figures this call
-            # sees: "All tests" and each cluster pool several groups, which no
-            # group verdict could describe.
-            frontier_sections = []
-            if send_frontiers:
-                for panel in [frontiers.overall, *frontiers.clusters]:
-                    section = _format_frontier_section(panel)
-                    if section:
-                        frontier_sections.append(section)
-            frontier_data = "".join(f"\n{s}\n" for s in frontier_sections)
+            # The overall ranking is the one set of figures this call sees: it
+            # pools every group, which no group verdict could describe.
+            ranking, frontier_shown = "", False
+            if frontiers.include_score_tables:
+                ranking, frontier_shown = _format_ranking_section(frontiers)
+                ranking = f"\n{ranking}\n"
             global_prompt = (
-                f"# GROUP VERDICTS:\n{group_verdicts_data}{frontier_data}\n\n---\n\n"
+                f"# GROUP VERDICTS:\n{group_verdicts_data}{ranking}\n\n---\n\n"
                 f"{global_verdict_template}"
             )
 
@@ -733,25 +907,20 @@ def generate_verdict(
             # {summary_data}, only the prose of the already-written group
             # verdicts, so the frontier caveat is the only thing left to explain.
             global_sys_prompt = (
-                f"{sys_prompt}\n\n{frontier_metadata()}" if frontier_sections else sys_prompt
+                f"{sys_prompt}\n\n{frontier_metadata()}" if frontier_shown else sys_prompt
             )
             if SAVE_PAYLOAD_DEBUG_FILES:
                 save_verdict_debug_file(
-                    project_dir, global_sys_prompt, global_prompt, v_provider, v_model, v_judge_temp,
+                    project_dir, global_sys_prompt, global_prompt,
+                    vj.provider, vj.model, vj.temperature,
                     filename="verdict_prompt_debug_global.txt",
                 )
 
-            global_result = get_llm_response(
-                provider=v_provider,
-                model_name=v_model,
-                system_instruction=global_sys_prompt,
-                user_prompt=global_prompt,
-                temp=v_judge_temp,
-                thinking=thinking,
-                disable_safety=disable_safety,
-                max_response_timeout_seconds=judge_config.max_response_timeout_seconds,
+            global_response_text, _ = _call_verdict_judge(
+                judge_config, global_sys_prompt, global_prompt, "final verdict",
             )
-            global_response_text = _strip_code_fence(global_result.text.strip())
+            if not global_response_text:
+                return None
 
             final_json = {
                 "is_grouped": True,
@@ -765,7 +934,7 @@ def generate_verdict(
                 results, candidates, judge_config, verdict_template, sys_prompt, project_dir,
                 frontier_panel=frontiers.overall if send_frontiers else None,
             )
-            return response_text
+            return response_text or None
     except Exception as exc:
         logger.log_error(f"Verdict generation failed: {exc}\n{traceback.format_exc()}")
         return None

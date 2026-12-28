@@ -26,6 +26,11 @@ measured, so editing it costs nothing and ``render`` picks it up for free. For
 the same reason nothing in it may ever stop a run: a malformed file degrades to
 the defaults with a warning.
 
+The same pass yields the overall ranking (FrontierPanels.ranking): one row per
+candidate, ordered by the mean of its per-group mean task scores. It keeps the
+candidates `exclude_candidates` removes from the panels, since that option is
+about the frontiers alone.
+
 This module computes only. Drawing lives in frontier_plot.py, and the verdict
 payload formats panels itself, so the three surfaces read the same Panel
 objects and cannot disagree about who is on a frontier.
@@ -45,6 +50,7 @@ from prompttestenv.models import (
     CandidatePerformance,
     TestCaseResult,
     _write_json_atomic,
+    calculate_stats,
     pool_by_candidate,
 )
 
@@ -96,7 +102,11 @@ PANEL_OVERALL = "overall"
 OVERALL_PANEL_NAME = "All tests"
 
 _OPTION_KEYS = ("x_axis", "front", "threshold")
-_TOP_LEVEL_KEYS = ("defaults", "include_in_verdict", "exclude_candidates", "clusters")
+_TOP_LEVEL_KEYS = (
+    "defaults", "include_in_verdict", "include_score_tables", "exclude_candidates", "clusters",
+)
+# Top-level switches, all true when absent.
+_BOOLEAN_KEYS = ("include_in_verdict", "include_score_tables")
 _CLUSTER_KEYS = ("name", "groups") + _OPTION_KEYS
 
 
@@ -134,6 +144,10 @@ class GroupClusters:
 
     defaults: PanelOptions = field(default_factory=PanelOptions)
     include_in_verdict: bool = True
+    # The computed score tables: beside the verdicts in the HTML, and the
+    # OVERALL RANKING the final verdict receives. Off for a project whose
+    # "candidates" are not being compared.
+    include_score_tables: bool = True
     exclude_candidates: list[str] = field(default_factory=list)
     clusters: list[ClusterSpec] = field(default_factory=list)
 
@@ -194,7 +208,9 @@ class GroupClusters:
         if not isinstance(data, dict):
             return cls()
 
-        include = data.get("include_in_verdict", True)
+        switches = {
+            key: data[key] for key in _BOOLEAN_KEYS if isinstance(data.get(key), bool)
+        }
         excluded = data.get("exclude_candidates", [])
         clusters = []
         raw_clusters = data.get("clusters", [])
@@ -212,7 +228,7 @@ class GroupClusters:
             ))
         return cls(
             defaults=_options_from(data.get("defaults")),
-            include_in_verdict=include if isinstance(include, bool) else True,
+            **switches,
             exclude_candidates=(
                 [c for c in excluded if isinstance(c, str)] if isinstance(excluded, list) else []
             ),
@@ -309,8 +325,9 @@ def check_group_clusters(data) -> tuple[list[str], list[str]]:
                     errors.append(f"defaults: unknown key '{key}'. Expected one of {', '.join(_OPTION_KEYS)}.")
             _check_options(defaults, "defaults", errors)
 
-    if "include_in_verdict" in data and not isinstance(data["include_in_verdict"], bool):
-        errors.append("'include_in_verdict' must be true or false.")
+    for key in _BOOLEAN_KEYS:
+        if key in data and not isinstance(data[key], bool):
+            errors.append(f"'{key}' must be true or false.")
 
     excluded = data.get("exclude_candidates")
     if excluded is not None and (
@@ -433,6 +450,22 @@ class Panel:
 
 
 @dataclass
+class RankedCandidate:
+    """One row of the overall ranking. -1 means "not measured" in every figure."""
+
+    candidate: str
+    role: str
+    # Shared by candidates whose task score reads the same at two decimals, and
+    # then skipped (1, 1, 3), so a tie never looks like an order.
+    rank: int
+    task: float
+    global_score: float
+    time: float
+    # Groups with a measured task score, out of the project's.
+    n: int
+
+
+@dataclass
 class FrontierPanels:
     overall: Panel
     groups: list[Panel] = field(default_factory=list)
@@ -443,6 +476,11 @@ class FrontierPanels:
     # the common case, and every surface then reads exactly as if roles did
     # not exist: no role labels, one table, one payload section per panel.
     roles: list[str] = field(default_factory=lambda: [CANDIDATE_ROLE_CANDIDATE])
+    include_score_tables: bool = True
+    # Best task score first, unmeasured candidates last.
+    ranking: list[RankedCandidate] = field(default_factory=list)
+    # pool_by_candidate per group, as every panel above read it.
+    group_stats: dict[str, dict[str, CandidatePerformance]] = field(default_factory=dict)
 
     @property
     def multi_role(self) -> bool:
@@ -531,6 +569,47 @@ def _panel(
                  points=points, roles=list(roles))
 
 
+def rank_candidates(
+    candidates: list[Candidate],
+    pooled_by_group: dict[str, dict[str, CandidatePerformance]],
+) -> list[RankedCandidate]:
+    """Order every candidate by the mean of its per-group mean task scores.
+
+    Time is averaged over the groups a time-axis panel would use, so the two
+    print the same figure.
+
+    Args:
+        candidates: Resolved candidate configurations, whose order breaks ties.
+        pooled_by_group: pool_by_candidate's result for each group.
+
+    Returns:
+        One row per candidate, best first; an unmeasured task score goes last,
+        with rank -1.
+    """
+    rows = []
+    for cand in candidates:
+        perfs = [pooled[cand.name] for pooled in pooled_by_group.values()]
+        tasks = [perf.score_mean for perf in perfs]
+        points = [group_point(perf, X_AXIS_TIME) for perf in perfs]
+        rows.append(RankedCandidate(
+            candidate=cand.name,
+            role=cand.role,
+            rank=-1,
+            task=calculate_stats(tasks, default_val=-1.0)[0],
+            global_score=calculate_stats([p.global_score_mean for p in perfs], default_val=-1.0)[0],
+            time=calculate_stats([p[0] for p in points if p is not None], default_val=-1.0)[0],
+            n=len(_valid(tasks)),
+        ))
+    rows.sort(key=lambda row: -round(row.task, 2))
+    for index, row in enumerate(rows):
+        if row.task < 0:
+            continue
+        previous = rows[index - 1] if index else None
+        tied = previous is not None and round(previous.task, 2) == round(row.task, 2)
+        row.rank = previous.rank if tied else index + 1
+    return rows
+
+
 def build_panels(
     candidates: list[Candidate],
     results: list[TestCaseResult],
@@ -580,4 +659,7 @@ def build_panels(
         include_in_verdict=config.include_in_verdict,
         warnings=reference_warnings(config, group_names, [c.name for c in candidates]),
         roles=roles,
+        include_score_tables=config.include_score_tables,
+        ranking=rank_candidates(candidates, pooled_by_group),
+        group_stats=pooled_by_group,
     )

@@ -119,8 +119,8 @@ def _build_metadata(
 def frontier_metadata() -> str:
     """The frontier caveat alone, for the global synthesis call.
 
-    That call carries no other metadata, since it sees no figures but the
-    frontiers; this is the one section that still has something to explain.
+    That call carries no other metadata: the only figures it sees are the
+    overall ranking's, whose own legend covers all but its Frontier column.
 
     Raises:
         MetadataError: If the section is missing or malformed.

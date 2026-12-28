@@ -37,8 +37,9 @@ review, so the reviews this project writes can be compared with the real ones (l
    final recommendation and action required, and a table from the strongest recommendation to the weakest.
 
 The global score is off (`global_criteria.json` has `mode: "none"`), and `group_clusters.json` keeps the efficiency
-frontiers out of the verdict payload: time and token costs say nothing about a paper. The HTML report still draws
-them, and they can be ignored.
+frontiers out of the verdict payload (`include_in_verdict`) and switches off the computed score tables and the overall
+ranking (`include_score_tables`): time and token costs say nothing about a paper, and the reviewers are not competing.
+The HTML report still draws the frontier plots, and they can be ignored.
 
 ## Configuring it
 
