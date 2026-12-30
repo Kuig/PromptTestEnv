@@ -67,8 +67,11 @@ def register_tools(mcp: "FastMCP") -> None:
         come back as names and sizes only, since one can be a large binary.
 
         Also reports `errors` and `warnings` from the same validation the editor
-        runs, and `progress_valid`: False means an existing progress.jsonl no
-        longer matches the config on disk, so the next run would start over.
+        runs, and `impact`: how many responses and scores already in
+        progress.jsonl no longer match the config on disk
+        (`outdated_responses`, `outdated_scores`, `verdict_outdated`), how many
+        responses are still to be generated (`new_responses`), and a readable
+        `message`. It is null when the project was never run.
 
         Args:
             project_dir: Path to the project directory.
@@ -88,7 +91,6 @@ def register_tools(mcp: "FastMCP") -> None:
         project_dir: str,
         patch: dict,
         dry_run: bool = False,
-        force: bool = False,
     ) -> str:
         """Create or modify a benchmark project's configuration, without writing files.
 
@@ -124,31 +126,28 @@ def register_tools(mcp: "FastMCP") -> None:
         Attachments must be text here; a binary one has to be placed in
         test_files/ directly.
 
-        IMPORTANT: when the project already holds a progress.jsonl and the edit
-        would change the config hash, this REFUSES and explains why, because the
-        next run would discard that finished work and start over. Read the
-        message, then either accept it or pass force=True deliberately. Editing
-        only `reasoning_analysis` or the `reasoning_judge` block never triggers
-        this, and neither does `group_clusters`, which only changes how the
-        report reads the results. Editing system_prompts/ or test_files/ does
-        not either, but for the opposite reason: those are outside the hash, so
-        a resumed run silently mixes old and new responses.
+        IMPORTANT: editing never deletes stored results, but it can outdate
+        them, and redoing them costs LLM calls. Read `impact` (use dry_run to
+        see it before writing): when `outdated_responses` or `outdated_scores`
+        is not 0, the next prompttest_run_project stops until you choose its
+        on_change. Additions outdate nothing. The one change no run notices is
+        to the content of an existing file in system_prompts/ or test_files/:
+        old and new responses would be mixed, so give the new version a new name.
 
         Args:
             project_dir: Path to an existing project directory.
             patch: The patch document described above.
-            dry_run: Report what would change and write nothing. Never refuses
-                over the hash; it tells you force would be needed.
-            force: Write even when the edit invalidates progress.jsonl.
+            dry_run: Report what would change, `impact` included, and write
+                nothing.
 
         Returns:
-            A JSON object with `ok`, `written`, `deleted`, `errors`, `warnings`,
-            `hash_changed`, `stored_hash` and `new_hash`.
+            A JSON object with `ok`, `written`, `deleted`, `errors`, `warnings`
+            and `impact` (as in prompttest_read_project).
         """
         try:
             import json
             from prompttestenv.projectedit import edit_project
-            result = edit_project(project_dir, patch, dry_run=dry_run, force=force)
+            result = edit_project(project_dir, patch, dry_run=dry_run)
             return json.dumps(result.to_dict(), indent=2, ensure_ascii=False)
         except Exception as exc:
             return f"Error: {exc}"

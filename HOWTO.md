@@ -407,27 +407,29 @@ a missing `model`, an unparseable `assert` lambda or a broken
 unused system prompt or an empty `verdict_template` are warnings: they come back
 in the result and the write proceeds.
 
-The other gate is the resume hash. If the project already holds a
-`progress.jsonl` and your edit would change the config hash, **the edit is
-refused** and the message names both hashes and the files involved. Nothing is
-deleted and nothing is written. You then either accept that, or repeat the call
-with `--force` (CLI) or `force: true` (MCP and library) to say you meant it. Use
-`--dry-run` to ask what an edit would do without writing and without needing
-`--force`.
+### What an edit does to stored results
 
-Three edits never trip that gate:
+Nothing, by itself: an edit never touches `progress.jsonl`, and the next `run`
+stops before redoing a result you already paid for. What the edit will cost is
+reported in advance. `show` and `edit` return it as `impact` (`null` when the
+project was never run), and the editor shows the same message in its sidebar:
 
-- Changing only `reasoning_analysis` or the `reasoning_judge` block, because
-  both are excluded from the hash (see [Resume Policy](README.md#resume-policy)).
-- Changing `group_clusters.json`, which is not hashed because it only decides
-  how the report reads the results, never what was measured.
-- Changing anything in `system_prompts/` or `test_files/`, because those are not
-  hashed at all. This one is the dangerous direction rather than the safe one: a
-  resumed run would mix responses produced under the old and the new prompt into
-  one report with nothing flagging it, so an edit touching them always comes back
-  with a warning saying so. Use `--force-restart` on the next run if that
-  matters, and see [Rerunning a project](#6-rerunning-a-project) for the
-  cheaper middle option.
+| Key | Meaning |
+|---|---|
+| `outdated_responses`, `outdated_scores` | Stored results that no longer match the configuration. If either is not 0, the next `run` stops and asks what to do with them. |
+| `new_responses` | Responses the log does not have yet. The next `run` generates them without asking. |
+| `verdict_outdated` | The stored verdict will be written again. |
+| `message` | The same in words, naming what changed. |
+
+`impact` describes the whole project, so it also counts an earlier edit that no
+run has dealt with yet. Outdated results come back as a warning too, and
+`--dry-run` reports all of this without writing. See
+[Rerunning a project](#6-rerunning-a-project) for the choices `run` offers.
+
+One edit escapes this: changing the **contents** of a file in `system_prompts/`
+or `test_files/`. No run notices it, so old and new responses would be mixed in
+one report. A patch that writes there always comes back with a warning. Give the
+new version a new file name, or use `--force-restart`.
 
 ### Building a project from nothing
 

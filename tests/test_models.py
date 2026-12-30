@@ -629,8 +629,8 @@ class TestGenerationOutcome(unittest.TestCase):
 class TestConfigWriters(unittest.TestCase):
     """The four save() writers: atomic, LF-only, byte-faithful.
 
-    Three of the four config files feed the run hash as raw bytes, so these
-    details are load-bearing, not cosmetic.
+    These files are versioned and written by hand, so a save must not rewrite
+    lines nobody edited.
     """
 
     def setUp(self):
@@ -671,7 +671,7 @@ class TestConfigWriters(unittest.TestCase):
 
     def test_crlf_is_reproduced_when_asked(self):
         """A checkout made with git's core.autocrlf really does hold CRLF, and
-        these files are hashed byte-for-byte."""
+        writing LF there would rewrite every line."""
         TestCase.save_all(
             self.project_dir, [{"id": "t1", "prompt": "p", "criteria": "c"}], newline="\r\n",
         )

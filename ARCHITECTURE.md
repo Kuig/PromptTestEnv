@@ -233,7 +233,8 @@ MCP server, the library and both GUIs all call the same three functions in
 project is the same arrangement one layer over: every interface, the Streamlit
 editor included, reaches the config files only through `projectio.py`, so no one
 of them can hold a rule the others lack. `projectedit.py` adds the patch language
-and the refusal to invalidate a finished run without being told to.
+and reports what an edit means for a finished run. It refuses nothing on that
+account, since `run_project` is what stops before a paid result is redone.
 
 `projectio.validate` is the pre-flight all three share, editing and running
 alike, so a project cannot be accepted by one surface and silently mishandled by

@@ -16,7 +16,7 @@ Two things are left out on purpose:
   test's ``group``, a candidate's ``role``. Repetitions and groups are part of
   the verdict's ``scope``, since it is written about all of them together.
 - The contents of ``system_prompts/`` and ``test_files/``: only their names
-  count (see projectio.ASSETS_NOT_HASHED for the warning both editors show).
+  count (see projectio.ASSETS_NOT_TRACKED for the warning both editors show).
 
 A field added to a fingerprinted dataclass later must be left out of its
 component while it holds its default value. Otherwise the release adding it
@@ -282,6 +282,35 @@ class ChangeSet:
             components -= {"final"}
         what = " and ".join(_VERDICT_LABELS[c] for c in _VERDICT_LABELS if c in components)
         return f"Changed since the stored verdict: {what}."
+
+    def describe_impact(self) -> str:
+        """Tell whoever is editing the project what the next run will make of it.
+
+        Returns:
+            The message, or an empty string when the next run has nothing to do.
+        """
+        lines = []
+        if self.changes:
+            lines.append(
+                "Some stored results no longer match this configuration: the next run "
+                "will stop and ask whether to redo them or keep them."
+            )
+        description = self.describe()
+        if description:
+            lines.append(description)
+        if self.verdict_changes and not self.changes:
+            lines.append(f"{self.describe_verdict()} The next run will write it again.")
+        return "\n".join(lines)
+
+    def to_dict(self) -> dict:
+        """The size of the difference as plain JSON-serialisable data."""
+        return {
+            "outdated_responses": len(self.outdated_responses),
+            "outdated_scores": len(self.outdated_scores),
+            "new_responses": len(self.new_responses),
+            "verdict_outdated": bool(self.verdict_changes),
+            "message": self.describe_impact(),
+        }
 
 
 _VERDICT_LABELS = {

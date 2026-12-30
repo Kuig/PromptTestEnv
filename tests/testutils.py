@@ -20,6 +20,7 @@ Provides:
 - stamped()/write_log(): progress.jsonl events carrying the ``inputs`` a run
   would have written under the project's current configuration, so that a
   seeded log counts as up to date.
+- run_events(): the gen and eval events of a finished run over a project.
 - make_temp_project(): copies the read-only tests/fixtures/smoke_project/
   fixture into a fresh temp directory and returns its path. Callers must
   never write into fixtures/smoke_project/ directly, since generation,
@@ -38,6 +39,7 @@ import prompttestenv.api as api
 import prompttestenv.logger as logger
 from prompttestenv.fingerprints import eval_inputs, gen_inputs, verdict_inputs
 from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCase
+from prompttestenv.projectio import ProjectDraft, load_project
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SMOKE_PROJECT_FIXTURE = FIXTURES_DIR / "smoke_project"
@@ -99,6 +101,17 @@ def stamped(project_dir: str, event: dict) -> dict:
         groups = {t.id: t.group for t in tests.values()}
         return {**event, "inputs": verdict_inputs(list(candidates.values()), groups, judge_config)}
     return event
+
+
+def run_events(project: ProjectDraft | str) -> list[dict]:
+    """The events of a finished run over a project: every response and its score."""
+    draft = load_project(project) if isinstance(project, str) else project
+    return [
+        {"type": kind, "cand_id": c["name"], "test_id": t["id"], "rep": rep, **values}
+        for kind, values in (("gen", {"output": "x"}), ("eval", {"score": 5, "global_score": -1}))
+        for c in draft.candidates for t in draft.tests
+        for rep in range(JudgeConfig.from_dict(draft.judge).repetitions)
+    ]
 
 
 def write_log(project_dir: str, *events: dict) -> Path:

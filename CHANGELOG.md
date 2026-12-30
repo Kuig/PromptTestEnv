@@ -54,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and asks what to do;
   - a new verdict judge or prompt costs only the verdict calls;
   - delays, the timeout, `group`, `role` and formatting outdate nothing.
+- Editing a project that has been run is no longer refused or confirmed. The
+  editor, `show`, `edit` and their MCP and library equivalents report how many
+  stored responses and scores the edit outdates (`impact`), and `run` stops
+  before redoing them.
 - `run` no longer renames `progress.jsonl` to `progress.jsonl.bak`. A log whose
   first line is unreadable is reported and left as it is.
 - `run`, `render` and `analyze` ignore the stored results of candidates, tests

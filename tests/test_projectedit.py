@@ -4,8 +4,8 @@ The headline case is `test_an_empty_patch_writes_nothing_at_all`: the whole
 point of a patch language over "read it, edit it, write it back" is that the
 byte-fidelity invariant the Streamlit editor keeps survives the trip through a
 CLI or an LLM. Everything else here exists to keep that true, plus the two
-guards that stop an agent destroying work it cannot see: the hash gate and the
-referential check on asset deletion.
+guards that keep an agent from damaging work it cannot see: the account of what
+an edit costs in stored results, and the referential check on asset deletion.
 
 No LLM call is made anywhere in this module. This layer makes none.
 """
@@ -19,9 +19,8 @@ from unittest.mock import patch
 
 from prompttestenv import projectedit as pe
 from prompttestenv import projectio as pio
-from prompttestenv.progress import HASHED_FILENAMES, append_event, calculate_config_hash
 
-from testutils import make_temp_project
+from testutils import make_temp_project, run_events, write_log
 
 
 class ProjectEditTestCase(unittest.TestCase):
@@ -35,17 +34,15 @@ class ProjectEditTestCase(unittest.TestCase):
         base = Path(self.project_dir)
         return {
             name: (base / name).read_bytes() if (base / name).exists() else None
-            for name in HASHED_FILENAMES
+            for name in pio.EDITABLE_FILENAMES
         }
 
     def _json(self, name: str):
         return json.loads((Path(self.project_dir) / name).read_text(encoding="utf-8"))
 
-    def _stamp_progress(self) -> str:
+    def _finished_run(self) -> bytes:
         """Give the project a progress.jsonl matching its current config."""
-        stored = calculate_config_hash(self.project_dir)
-        append_event(self.project_dir, {"type": "meta", "config_hash": stored})
-        return stored
+        return write_log(self.project_dir, *run_events(self.project_dir)).read_bytes()
 
 
 class TestReadProject(ProjectEditTestCase):
@@ -59,17 +56,21 @@ class TestReadProject(ProjectEditTestCase):
         for entry in data["test_files"]:
             self.assertEqual(set(entry), {"name", "path", "bytes"})
 
-    def test_a_project_with_no_log_is_reported_as_still_valid(self):
-        data = pe.read_project(self.project_dir)
-        self.assertIsNone(data["stored_hash"])
-        self.assertTrue(data["progress_valid"])
+    def test_a_project_with_no_log_has_no_impact(self):
+        self.assertIsNone(pe.read_project(self.project_dir)["impact"])
 
-    def test_a_stale_log_is_reported_as_invalid(self):
-        self._stamp_progress()
-        pe.edit_project(self.project_dir, {"judge_config": {"repetitions": 9}}, force=True)
-        data = pe.read_project(self.project_dir)
-        self.assertFalse(data["progress_valid"])
-        self.assertNotEqual(data["stored_hash"], data["config_hash"])
+    def test_the_impact_of_an_earlier_edit_is_reported(self):
+        self._finished_run()
+        self.assertEqual(pe.read_project(self.project_dir)["impact"], {
+            "outdated_responses": 0, "outdated_scores": 0, "new_responses": 0,
+            "verdict_outdated": False, "message": "",
+        })
+        name = self._json("candidates.json")[0]["name"]
+        pe.edit_project(self.project_dir, {"candidates": [{"name": name, "temperature": 0.123}]})
+        impact = pe.read_project(self.project_dir)["impact"]
+        self.assertGreater(impact["outdated_responses"], 0)
+        self.assertEqual(impact["outdated_scores"], impact["outdated_responses"])
+        self.assertIn(name, impact["message"])
 
     def test_a_missing_directory_reads_as_empty_rather_than_raising(self):
         data = pe.read_project(str(Path(self.project_dir) / "nope"))
@@ -102,7 +103,7 @@ class TestNoOpPatch(ProjectEditTestCase):
         )
         self.assertEqual(result.written, ["candidates.json"])
         after = self._bytes()
-        for name in HASHED_FILENAMES:
+        for name in before:
             if name != "candidates.json":
                 self.assertEqual(after[name], before[name], name)
 
@@ -204,7 +205,7 @@ class TestUnknownKeys(ProjectEditTestCase):
 
 
 class TestGroupClusters(ProjectEditTestCase):
-    """group_clusters.json through a patch: merged by name, never gated by the hash."""
+    """group_clusters.json through a patch: merged by name, outdating no result."""
 
     FILE = pio.GROUP_CLUSTERS_FILE
 
@@ -227,11 +228,9 @@ class TestGroupClusters(ProjectEditTestCase):
     def test_read_project_reports_an_absent_file_as_empty(self):
         self.assertEqual(pe.read_project(self.project_dir)["group_clusters"], {})
 
-    def test_the_hash_gate_never_fires_for_it(self):
-        stored = self._stamp_progress()
-        result = self._seed()
-        self.assertFalse(result.hash_changed)
-        self.assertEqual(result.new_hash, stored)
+    def test_it_outdates_nothing(self):
+        self._finished_run()
+        self.assertEqual(self._seed().impact["message"], "")
 
     def test_clusters_merge_by_name_and_null_takes_an_override_back(self):
         self._seed()
@@ -383,37 +382,39 @@ class TestOrder(ProjectEditTestCase):
         self.assertIn("every entry exactly once", result.errors[0])
 
 
-class TestHashGate(ProjectEditTestCase):
-    def test_an_edit_that_invalidates_a_run_is_refused_by_default(self):
-        self._stamp_progress()
-        before = self._bytes()
-        result = pe.edit_project(self.project_dir, {"judge_config": {"repetitions": 9}})
-        self.assertFalse(result.ok)
-        self.assertTrue(result.hash_changed)
-        self.assertIn("progress.jsonl", result.errors[0])
-        self.assertEqual(self._bytes(), before)
-
-    def test_force_writes_it_anyway_and_never_deletes_the_log(self):
-        self._stamp_progress()
+class TestImpact(ProjectEditTestCase):
+    def test_an_edit_that_outdates_results_is_written_with_a_warning(self):
+        log = self._finished_run()
+        test_id = self._json("test_cases.json")[0]["id"]
         result = pe.edit_project(self.project_dir,
-                                 {"judge_config": {"repetitions": 9}}, force=True)
+                                 {"test_cases": [{"id": test_id, "criteria": "Something else"}]})
         self.assertTrue(result.ok, result.errors)
-        self.assertEqual(self._json("judge_config.json")["repetitions"], 9)
-        self.assertTrue((Path(self.project_dir) / "progress.jsonl").exists())
+        self.assertEqual(result.written, ["test_cases.json"])
+        self.assertEqual(result.impact["outdated_responses"], 0)
+        self.assertGreater(result.impact["outdated_scores"], 0)
+        self.assertIn(result.impact["message"], result.warnings)
+        self.assertEqual((Path(self.project_dir) / "progress.jsonl").read_bytes(), log)
 
-    def test_a_reasoning_only_edit_never_trips_the_gate(self):
-        """reasoning_analysis and reasoning_judge are stripped before hashing."""
-        self._stamp_progress()
+    def test_an_addition_is_counted_without_a_warning(self):
+        self._finished_run()
+        result = pe.edit_project(self.project_dir, {"judge_config": {"repetitions": 9}})
+        self.assertTrue(result.ok, result.errors)
+        self.assertGreater(result.impact["new_responses"], 0)
+        self.assertEqual(result.impact["outdated_scores"], 0)
+        self.assertNotIn(result.impact["message"], result.warnings)
+
+    def test_a_reasoning_only_edit_outdates_nothing(self):
+        self._finished_run()
         result = pe.edit_project(self.project_dir,
                                  {"judge_config": {"reasoning_analysis": "best"}})
         self.assertTrue(result.ok, result.errors)
-        self.assertFalse(result.hash_changed)
+        self.assertEqual(result.impact["message"], "")
         self.assertEqual(self._json("judge_config.json")["reasoning_analysis"], "best")
 
-    def test_a_project_with_no_log_needs_no_force(self):
+    def test_a_project_with_no_log_has_no_impact(self):
         result = pe.edit_project(self.project_dir, {"judge_config": {"repetitions": 9}})
         self.assertTrue(result.ok, result.errors)
-        self.assertFalse(result.hash_changed)
+        self.assertIsNone(result.impact)
 
 
 class TestDryRun(ProjectEditTestCase):
@@ -425,14 +426,16 @@ class TestDryRun(ProjectEditTestCase):
         self.assertEqual(result.written, ["judge_config.json"])
         self.assertEqual(self._bytes(), before)
 
-    def test_it_answers_instead_of_refusing_over_the_hash(self):
-        """Asking what an edit would do must not itself require force."""
-        self._stamp_progress()
-        result = pe.edit_project(self.project_dir,
-                                 {"judge_config": {"repetitions": 9}}, dry_run=True)
+    def test_it_reports_the_impact_without_writing(self):
+        self._finished_run()
+        before = self._bytes()
+        name = self._json("candidates.json")[0]["name"]
+        result = pe.edit_project(
+            self.project_dir, {"candidates": [{"name": name, "temperature": 0.123}]}, dry_run=True,
+        )
         self.assertTrue(result.ok)
-        self.assertTrue(result.hash_changed)
-        self.assertIn("force", result.summary())
+        self.assertGreater(result.impact["outdated_responses"], 0)
+        self.assertEqual(self._bytes(), before)
 
     def test_a_staged_asset_is_not_written(self):
         result = pe.edit_project(self.project_dir,
@@ -442,14 +445,14 @@ class TestDryRun(ProjectEditTestCase):
 
 
 class TestAssetsThroughAPatch(ProjectEditTestCase):
-    def test_a_system_prompt_is_written_and_flagged_as_unhashed(self):
+    def test_a_system_prompt_is_written_and_flagged_as_untracked(self):
         result = pe.edit_project(self.project_dir,
                                  {"system_prompts": {"terse.txt": "Be terse."}})
         self.assertTrue(result.ok, result.errors)
         self.assertEqual(result.written, ["system_prompts/terse.txt"])
         path = Path(self.project_dir) / "system_prompts" / "terse.txt"
         self.assertEqual(path.read_text(encoding="utf-8"), "Be terse.")
-        self.assertTrue(any("not part of the run hash" in w for w in result.warnings))
+        self.assertTrue(any("does not notice changes" in w for w in result.warnings))
 
     def test_writing_an_asset_alone_never_touches_a_config_file(self):
         before = self._bytes()
@@ -536,7 +539,7 @@ class TestFailureModes(ProjectEditTestCase):
     def test_to_dict_is_json_serialisable(self):
         result = pe.edit_project(self.project_dir, {})
         json.dumps(result.to_dict())  # must not raise
-        self.assertIn("hash_changed", result.to_dict())
+        self.assertIn("impact", result.to_dict())
 
 
 class TestParsePatch(unittest.TestCase):

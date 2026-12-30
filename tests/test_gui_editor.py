@@ -2,8 +2,8 @@
 
 The cases here exist to pin the design decisions that are easy to regress:
 uid-keyed rows (so deleting a row does not shift the others' widget values), the
-generation counter (so Discard actually reloads), and the save-confirmation gate
-(so a hash-invalidating write never happens silently).
+generation counter (so Discard actually reloads), and the account of what an
+edit means for the results already stored.
 """
 from __future__ import annotations
 
@@ -19,9 +19,8 @@ from streamlit.testing.v1 import AppTest
 import prompttestenv
 from prompttestenv import projectio as pio
 from prompttestenv.models import Candidate
-from prompttestenv.progress import HASHED_FILENAMES, append_event, calculate_config_hash
 
-from testutils import LoggerResetTestCase, make_temp_project
+from testutils import LoggerResetTestCase, make_temp_project, run_events, write_log
 
 APP_PATH = str(Path(prompttestenv.__file__).parent / "gui" / "editor.py")
 
@@ -113,14 +112,12 @@ class EditorTestCase(LoggerResetTestCase):
     def _disk(self) -> dict:
         return {
             name: (Path(self.project_dir) / name).read_bytes()
-            for name in HASHED_FILENAMES
+            for name in pio.EDITABLE_FILENAMES if (Path(self.project_dir) / name).exists()
         }
 
     def _add_progress_log(self) -> None:
-        """Give the project a progress.jsonl whose hash matches its config."""
-        append_event(self.project_dir, {
-            "type": "meta", "config_hash": calculate_config_hash(self.project_dir),
-        })
+        """Give the project the progress.jsonl of a finished run."""
+        write_log(self.project_dir, *run_events(self.project_dir))
 
     @staticmethod
     def _row_inputs(at: AppTest, kind: str, field: str) -> list:
@@ -206,9 +203,9 @@ class TestTabsStayPut(EditorTestCase):
     def test_the_slots_above_the_tabs_are_always_present(self):
         at = self._app()
         shape = self._shape(at)
-        # title, flash slot, confirm slot, issues slot, tabs.
-        self.assertEqual(shape.index("tab_container"), 4)
-        self.assertEqual(shape[1:4], ["flex_container"] * 3)
+        # title, flash slot, issues slot, tabs.
+        self.assertEqual(shape.index("tab_container"), 3)
+        self.assertEqual(shape[1:3], ["flex_container"] * 2)
 
 
 class TestRowExpandersSurviveHeaderEdits(EditorTestCase):
@@ -280,7 +277,7 @@ class TestNoOpSave(EditorTestCase):
         """Every interaction is a rerun, and the second one is where the harvest
         first reads widget state back. The fixture has no reasoning_judge block,
         whose bool `thinking` default the widget spells "false": that used to add
-        the block, and change a hashed file, on a form nobody had touched.
+        the block, and change the file, on a form nobody had touched.
         """
         self.assertNotIn("reasoning_judge", json.loads(
             (Path(self.project_dir) / "judge_config.json").read_text("utf-8")))
@@ -604,79 +601,50 @@ class TestModelMenus(EditorTestCase):
         self.assertEqual(list(at.exception), [])
 
 
-class TestSaveConfirmation(EditorTestCase):
-    def test_reasoning_only_edit_saves_without_confirmation(self):
-        self._add_progress_log()
-        hash_before = calculate_config_hash(self.project_dir)
-        at = self._app()
+class TestRunImpact(EditorTestCase):
+    """The sidebar says what the draft means for the results already stored."""
 
+    def _sidebar(self, at, kind: str) -> str:
+        return "\n".join(element.value for element in getattr(at.sidebar, kind))
+
+    def test_nothing_is_said_without_a_log(self):
+        at = self._app()
+        self.assertNotIn("stored result", self._sidebar(at, "caption"))
+
+    def test_an_edit_that_outdates_results_warns_and_still_saves(self):
+        self._add_progress_log()
+        at = self._app()
+        self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
+
+        uid = at.session_state["ed"]["candidates"][0]["uid"]
+        at.text_input(key=self._key(at, f"cand:{uid}:name")).set_value("Renamed")
+        test_uid = at.session_state["ed"]["tests"][0]["uid"]
+        at.text_area(key=self._key(at, f"test:{test_uid}:prompt")).set_value("Another prompt")
+        at.run()
+        self.assertIn("will stop and ask", self._sidebar(at, "warning"))
+        self.assertIn("candidate 'Renamed'", self._sidebar(at, "warning"))
+
+        self._click(at, "💾 Save")
+        at.run()
+        self.assertTrue(any("Saved" in s.value for s in at.success))
+        self.assertIn("will stop and ask", self._sidebar(at, "warning"))
+        saved = json.loads((Path(self.project_dir) / "test_cases.json").read_text("utf-8"))
+        self.assertEqual(saved[0]["prompt"], "Another prompt")
+
+    def test_an_addition_is_announced_without_a_warning(self):
+        self._add_progress_log()
+        at = self._app()
+        at.number_input(key=self._key(at, "jc:repetitions")).set_value(42)
+        at.run()
+        self.assertIn("missing responses", self._sidebar(at, "info"))
+        self.assertNotIn("will stop", self._sidebar(at, "warning"))
+
+    def test_a_reasoning_only_edit_outdates_nothing(self):
+        self._add_progress_log()
+        at = self._app()
         at.radio(key=self._key(at, "jc:scope")).set_value("all")
         at.run()
-        self._click(at, "💾 Save")
-        at.run()
-
-        self.assertFalse(at.session_state["ed"]["confirm_save"])
-        self.assertTrue(any("Saved" in s.value for s in at.success))
-        # The whole point: the scope is stripped before hashing.
-        self.assertEqual(calculate_config_hash(self.project_dir), hash_before)
-        self.assertEqual(
-            json.loads((Path(self.project_dir) / "judge_config.json").read_text("utf-8"))
-            ["reasoning_analysis"],
-            "all",
-        )
-
-    def test_other_edits_ask_first_and_write_nothing_yet(self):
-        self._add_progress_log()
-        before = self._disk()
-        at = self._app()
-
-        at.number_input(key=self._key(at, "jc:repetitions")).set_value(42)
-        at.run()
-        self._click(at, "💾 Save")
-        at.run()
-
-        self.assertTrue(at.session_state["ed"]["confirm_save"])
-        self.assertEqual(self._disk(), before)
-        self.assertTrue(self._has_button(at, "Save anyway"))
-
-    def test_confirming_writes(self):
-        self._add_progress_log()
-        at = self._app()
-        at.number_input(key=self._key(at, "jc:repetitions")).set_value(42)
-        at.run()
-        self._click(at, "💾 Save")
-        at.run()
-        self._click(at, "Save anyway")
-        at.run()
-
-        written = json.loads((Path(self.project_dir) / "judge_config.json").read_text("utf-8"))
-        self.assertEqual(written["repetitions"], 42)
-
-    def test_cancelling_writes_nothing_but_keeps_the_edit(self):
-        self._add_progress_log()
-        before = self._disk()
-        at = self._app()
-        at.number_input(key=self._key(at, "jc:repetitions")).set_value(42)
-        at.run()
-        self._click(at, "💾 Save")
-        at.run()
-        self._click(at, "Cancel")
-        at.run()
-
-        self.assertFalse(at.session_state["ed"]["confirm_save"])
-        self.assertEqual(self._disk(), before)
-        self.assertEqual(at.session_state["ed"]["draft"].judge["repetitions"], 42)
-
-    def test_no_progress_log_means_no_confirmation(self):
-        at = self._app()
-        at.number_input(key=self._key(at, "jc:repetitions")).set_value(7)
-        at.run()
-        self._click(at, "💾 Save")
-        at.run()
-
-        self.assertFalse(at.session_state["ed"]["confirm_save"])
-        written = json.loads((Path(self.project_dir) / "judge_config.json").read_text("utf-8"))
-        self.assertEqual(written["repetitions"], 7)
+        self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
 
 
 class TestCandidateRole(EditorTestCase):
@@ -752,17 +720,15 @@ class TestGroupClustersTab(EditorTestCase):
         self.assertTrue(any("No unsaved changes" in s.value for s in at.success))
         self.assertEqual(at.session_state["ed"]["draft"].clusters, {})
 
-    def test_a_default_saves_without_confirmation_even_with_a_run(self):
+    def test_a_default_outdates_nothing(self):
         self._add_progress_log()
-        hash_before = calculate_config_hash(self.project_dir)
         at = self._app()
         at.selectbox(key=self._key(at, "gcl:defaults:x_axis")).set_value("think_tokens")
         at.run()
         self._save(at)
-        self.assertFalse(at.session_state["ed"]["confirm_save"])
         self.assertEqual(json.loads(self._path().read_text("utf-8")),
                          {"defaults": {"x_axis": "think_tokens"}})
-        self.assertEqual(calculate_config_hash(self.project_dir), hash_before)
+        self.assertTrue(any("still matches" in c.value for c in at.sidebar.caption))
 
     def test_adding_a_cluster(self):
         at = self._app()
@@ -1025,8 +991,6 @@ class TestUntouchedArtifacts(EditorTestCase):
         at.run()
         self._click(at, "💾 Save")
         at.run()
-        self._click(at, "Save anyway")
-        at.run()
 
         self.assertEqual((Path(self.project_dir) / "progress.jsonl").read_bytes(), log_before)
         self.assertEqual((report_dir / "old.html").read_text("utf-8"), "report")
@@ -1056,7 +1020,7 @@ class TestSeedNewProject(EditorTestCase):
         at.run()
 
         self.assertEqual(list(at.exception), [])
-        for name in HASHED_FILENAMES:
+        for name in pio.EDITABLE_FILENAMES[:4]:
             self.assertTrue((target / name).exists(), msg=name)
         self.assertFalse((target / "secrets.json").exists())
         self.assertTrue(any("Created" in s.value for s in at.success))

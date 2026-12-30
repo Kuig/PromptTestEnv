@@ -116,8 +116,8 @@ class ReasoningSchema:
         """Short identifier of this schema, stored on every reasoning event.
 
         Lets a report detect that it mixes analyses produced by different schema
-        versions, without config.json having to enter the per-project config
-        hash (which would invalidate every project's progress on any edit).
+        versions, without config.json having to enter the fingerprints (which
+        would outdate every project's stored results on any edit).
 
         Returns:
             A string such as ``"framing+solving+presentation@1a2b3c4d"``.
@@ -226,8 +226,8 @@ class LoggingConfig:
     an unrecognised value there falls back to "warning" with a warning rather
     than aborting the run.
 
-    config.json is never part of the run hash, so changing this never
-    invalidates a progress.jsonl.
+    No fingerprint covers config.json, so changing this never outdates a
+    stored result.
     """
 
     level: str = "warning"

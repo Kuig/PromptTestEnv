@@ -412,7 +412,7 @@
 
     "frontiers": {
       "type": "object",
-      "description": "The efficiency frontiers drawn in the HTML report: for each panel, which candidates no other candidate beats on both mean task score and mean cost. Configured by the project's optional group_clusters.json, which is not part of the run hash.",
+      "description": "The efficiency frontiers drawn in the HTML report: for each panel, which candidates no other candidate beats on both mean task score and mean cost. Configured by the project's optional group_clusters.json, which only decides how the results are read.",
       "required": ["include_in_verdict", "roles", "overall", "groups", "clusters"],
       "additionalProperties": false,
       "properties": {

@@ -195,8 +195,8 @@ Public surface exposed by `from prompttestenv import ...`:
 | `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop") -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). |
 | `analyze_project` | function | `analyze_project(project_dir: str, force_reanalyze: bool = False) -> str` | Run only the reasoning-analysis phase over the traces already in `progress.jsonl`. No generation and no judging calls. |
 | `render_from_progress` | function | `render_from_progress(project_dir: str, output_mode: str = "html") -> str` | Regenerate the report from an existing `progress.jsonl`, in any output mode, with no LLM calls. Returns a progress summary instead when the log holds no verdict. |
-| `read_project` | function | `read_project(project_dir: str) -> dict` | The project's whole configuration as plain data, plus its validation findings and whether an existing `progress.jsonl` still matches it. |
-| `edit_project` | function | `edit_project(project_dir: str, patch: dict, *, dry_run: bool = False, force: bool = False) -> EditResult` | Apply a partial patch to the config files. Never raises. See [Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor). |
+| `read_project` | function | `read_project(project_dir: str) -> dict` | The project's whole configuration as plain data, plus its validation findings and what the next run would redo or add (`impact`). |
+| `edit_project` | function | `edit_project(project_dir: str, patch: dict, *, dry_run: bool = False) -> EditResult` | Apply a partial patch to the config files, and report which stored results it outdates. Never raises. See [Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor). |
 | `list_catalog` | function | `list_catalog(provider: str \| None = None, *, probe_local: bool = True, timeout: float = 15.0) -> dict` | The usable providers, or one provider's models with the capabilities it reports (`null` means unknown). Never raises: a failure is in `error`. |
 | `Candidate` | dataclass | `Candidate.load_all(project_dir) -> list[Candidate]` | Loads and resolves `candidates.json` (including `system_prompt_file` content). Raises `FileNotFoundError` if the file is missing. |
 | `TestCase` | dataclass | `TestCase.load_all(project_dir) -> list[TestCase]` | Loads `test_cases.json`. Raises `FileNotFoundError` if the file is missing. |
@@ -237,8 +237,8 @@ never runs a benchmark, which is what `gui` is for.
 Running a benchmark and authoring one are disjoint jobs, hence two apps: folding the
 editor's six tabs into the run GUI would make the common case markedly heavier.
 
-Saving is byte-faithful, and a save that would invalidate an existing
-`progress.jsonl` is announced and confirmed rather than done silently. The same
-guarantees back `edit` and `prompttest_edit_project`, since all three go through
-one shared layer. See
+Saving is byte-faithful and never touches `progress.jsonl`. The sidebar says how
+many stored results an edit outdates before you save it, and `edit` and
+`prompttest_edit_project` report the same, since all three go through one shared
+layer. See
 [Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor).

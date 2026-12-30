@@ -5,9 +5,9 @@ does that.
 
 Two things govern the implementation and are easy to break by accident:
 
-**Byte fidelity.** Three of the four config files feed the run hash as raw
-bytes, so opening a project and saving it unchanged must not alter a single
-byte. All of that lives in `projectio`; this module only feeds it edited values.
+**Byte fidelity.** The config files are written by hand and versioned, so opening
+a project and saving it unchanged must not alter a single byte. All of that lives
+in `projectio`; this module only feeds it edited values.
 
 **Harvest-then-render.** Streamlit garbage-collects the state of widgets that a
 run did not render, so reading widget keys at save time breaks the moment a
@@ -82,7 +82,7 @@ def _rows(items: list[dict]) -> list[dict]:
 
     The uid lives OUTSIDE the data dict on purpose. Carrying it inside as a
     private key and stripping it on save is one forgotten strip away from
-    writing it into candidates.json and changing that file's hash forever.
+    writing it into candidates.json.
     """
     return [{"uid": uuid4().hex, "data": item} for item in items]
 
@@ -113,7 +113,6 @@ def _load(project_dir: str) -> None:
         # then emptied again is dropped, so trying an option out and taking it
         # back leaves the file (or its absence) exactly as it was.
         "clusters_disk_keys": set(draft.clusters),
-        "confirm_save": False,
         "flash": None,
     }
 
@@ -392,7 +391,7 @@ def _harvest() -> None:
                                   _JUDGE_NULLABLES.get(block_name, ()))
         # A block the file never had is only created once it holds something
         # other than defaults. Otherwise merely opening the tab would add an
-        # empty block — and for a hashed file that is a real change.
+        # empty block to the file.
         if existing is not None or merged:
             draft.judge[block_name] = merged
 
@@ -717,13 +716,14 @@ _harvest()
 ed = st.session_state.ed
 draft = ed["draft"]
 
-# Everything the sidebar and the confirmation dialog need, computed once and
-# shared with the headless editing path so the two can never disagree about
-# what changed, what blocks a save, or whether a run survives it.
-status = pio.save_status(draft)
+# Everything the sidebar needs, computed once and shared with the headless
+# editing path so the two can never disagree about what changed, what blocks a
+# save, or what the next run would make of it. In the sidebar because it loads
+# the draft, and anything the loaders log is rendered where they are called
+# (see the fixed slots below).
+with st.sidebar:
+    status = pio.save_status(draft)
 changed, errors, warnings = status.changed, status.errors, status.warnings
-stored_hash, would_be_hash = status.stored_hash, status.would_be_hash
-invalidates = status.invalidates
 
 
 def _do_save() -> None:
@@ -732,7 +732,6 @@ def _do_save() -> None:
     except OSError as exc:
         ed["flash"] = ("error", f"Could not write: {exc}")
         return
-    ed["confirm_save"] = False
     ed["flash"] = ("success", f"Saved: {', '.join(written)}" if written else "Nothing to save.")
 
 
@@ -758,11 +757,17 @@ with st.sidebar:
     if warnings:
         st.info(f"{len(warnings)} warning(s).")
 
-    if stored_hash is not None:
-        st.caption(
-            "⚠️ Saving invalidates progress.jsonl" if invalidates
-            else "✅ progress.jsonl stays valid"
-        )
+    # About the draft, saved or not: a change already on disk that no run has
+    # dealt with yet is still there to be dealt with.
+    if status.impact is not None:
+        message = status.impact.describe_impact()
+        if status.impact.changes:
+            # Markdown folds single newlines and leading spaces away.
+            st.warning(message.replace("\n  ", "\n- ").replace("\nNew:", "\n\nNew:"))
+        elif message:
+            st.info(message.replace("\n", "\n\n"))
+        else:
+            st.caption("✅ Every stored result still matches.")
 
     save_col, discard_col = st.columns(2)
     if save_col.button("💾 Save", width="stretch", type="primary",
@@ -774,8 +779,6 @@ with st.sidebar:
                 f"Changed on disk by something else: {', '.join(stale)}. "
                 "Re-open the project to pick those changes up before saving.",
             )
-        elif invalidates:
-            ed["confirm_save"] = True
         else:
             _do_save()
         st.rerun()
@@ -793,19 +796,18 @@ with st.sidebar:
     st.caption("This editor never runs a benchmark — use `prompttestenv gui` for that.")
 
 # ── Fixed slots above the tabs ────────────────────────────────────────────────
-# Each of these three blocks holds a VARIABLE number of elements: the flash
-# message comes and goes, the confirmation appears only mid-save, and the
-# validation output grows and shrinks as you type. Rendered directly, that
-# changes how many elements sit before st.tabs — which changes the tabs' own
-# identity in the element tree, so Streamlit rebuilds them and the selection
-# snaps back to the first tab. Editing the evaluation template did exactly that,
-# because its validation flips between error, warning and neither.
+# Each of these two blocks holds a VARIABLE number of elements: the flash
+# message comes and goes, and the validation output grows and shrinks as you
+# type. Rendered directly, that changes how many elements sit before st.tabs —
+# which changes the tabs' own identity in the element tree, so Streamlit
+# rebuilds them and the selection snaps back to the first tab. Editing the
+# evaluation template did exactly that, because its validation flips between
+# error, warning and neither.
 #
 # An unconditional st.container() is ONE element however much (or little) goes
 # inside it, so the tabs' position is constant. Do not unwrap these.
 
 flash_slot = st.container()
-confirm_slot = st.container()
 issues_slot = st.container()
 
 with flash_slot:
@@ -814,32 +816,6 @@ with flash_slot:
         level, text = flash
         getattr(st, level)(text)
         ed["flash"] = None
-
-# An inline bordered block rather than st.dialog: the requirement is an explicit
-# confirmation, not a modal, and AppTest can drive (and assert on) this one.
-if ed["confirm_save"]:
-    with confirm_slot.container(border=True):
-        st.warning(
-            f"This save changes the config hash "
-            f"(`{stored_hash[:8]}…` → `{would_be_hash[:8]}…`).\n\n"
-            "The existing **progress.jsonl** will no longer match. The next run "
-            "renames it to `progress.jsonl.bak` and starts over unless you pass "
-            "`--force-restart`. **Nothing is deleted right now.**"
-        )
-        reformat_only = status.reformat_only
-        if reformat_only:
-            st.info(
-                "Reformatting only in: " + ", ".join(reformat_only) +
-                " — the content is unchanged, but these files are hashed "
-                "byte-for-byte, so the hash changes anyway."
-            )
-        yes, no = st.columns(2)
-        if yes.button("Save anyway", type="primary", key="confirm_yes"):
-            _do_save()
-            st.rerun()
-        if no.button("Cancel", key="confirm_no"):
-            ed["confirm_save"] = False
-            st.rerun()
 
 with issues_slot:
     for message in errors:
@@ -935,7 +911,7 @@ with tab_cand:
                     _wkey("cand", row["uid"], "role"),
                     help_text="Groups candidates in the report's efficiency frontiers: "
                               "each role gets a frontier and a table of its own, and its "
-                              "own marker shape. Part of the run hash.",
+                              "own marker shape. Changing it outdates no stored result.",
                 )
 
             extras = [k for k in data if k not in _CANDIDATE_FIELDS]
@@ -1125,7 +1101,7 @@ with tab_judge:
                  "candidate x test, costing `repetitions` times less than 'all'.",
         )
         st.caption(
-            "🔓 Excluded from the run hash — changing this never invalidates progress.jsonl."
+            "🔓 Changing this never outdates a stored response or score."
         )
 
     with st.expander("Test judge"):
@@ -1182,8 +1158,8 @@ with tab_judge:
 
     with st.expander("Reasoning judge"):
         st.info(
-            "🔓 This whole block, plus the scope above, is stripped before hashing. "
-            "Editing it never invalidates progress.jsonl."
+            "🔓 Editing this block, or the scope above, never outdates a stored "
+            "response or score."
         )
         block = _block("reasoning_judge")
         _judge_common(block, "rj", ReasoningJudgeSettings, safety=False)  # this block has no disable_safety
@@ -1265,7 +1241,7 @@ with tab_global:
 # The write/delete rules, the ".txt" constraint and the "still used by" guard all
 # live in projectio, so the headless editing path enforces exactly the same ones.
 # What stays here is only the widgets and the wording.
-_NOT_HASHED_WARNING = f"⚠️ **{pio.ASSETS_NOT_HASHED}**"
+_NOT_TRACKED_WARNING = f"⚠️ **{pio.ASSETS_NOT_TRACKED}**"
 
 
 def _asset_users(kind: str, name: str) -> list[str]:
@@ -1275,7 +1251,7 @@ def _asset_users(kind: str, name: str) -> list[str]:
 
 
 with tab_prompts:
-    st.warning(_NOT_HASHED_WARNING)
+    st.warning(_NOT_TRACKED_WARNING)
     names = draft.system_prompt_names()
     choice = st.selectbox("File", ["➕ New file…", *names], key=_skey("sp:pick"))
 
@@ -1311,7 +1287,7 @@ with tab_prompts:
                 st.error(str(exc))
 
 with tab_files:
-    st.warning(_NOT_HASHED_WARNING)
+    st.warning(_NOT_TRACKED_WARNING)
     uploaded = st.file_uploader("Add attachments", accept_multiple_files=True, key=_skey("tf:upload"))
     if uploaded:
         for item in uploaded:
@@ -1388,8 +1364,8 @@ with tab_clusters:
     st.info(
         "Optional. Configures the report's efficiency frontiers (mean cost against "
         "mean task score) and groups test groups into clusters, each with its own "
-        "panel. **Not part of the run hash**: editing it never invalidates "
-        "progress.jsonl, and `prompttestenv render` picks it up at no cost."
+        "panel. Editing it never outdates a stored result, and "
+        "`prompttestenv render` picks it up at no cost."
     )
     clusters_doc = draft.clusters
     test_groups = list(dict.fromkeys(

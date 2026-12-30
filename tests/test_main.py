@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from prompttestenv.__main__ import (
     build_parser, cmd_edit, cmd_editor, cmd_init, cmd_models, cmd_render, cmd_run, cmd_show,
     main,
 )
-from testutils import LoggerResetTestCase
+from testutils import LoggerResetTestCase, make_temp_project, run_events, write_log
 
 
 class TestBuildParser(unittest.TestCase):
@@ -72,17 +73,15 @@ class TestBuildParser(unittest.TestCase):
 
     def test_edit_subcommand_flags(self):
         args = self.parser.parse_args(
-            ["edit", "Projects/Foo", "--patch", "-", "--dry-run", "--force"]
+            ["edit", "Projects/Foo", "--patch", "-", "--dry-run"]
         )
         self.assertIs(args.func, cmd_edit)
         self.assertEqual(args.patch, "-")
         self.assertTrue(args.dry_run)
-        self.assertTrue(args.force)
 
     def test_edit_subcommand_defaults(self):
         args = self.parser.parse_args(["edit", "Projects/Foo", "--patch", "p.json"])
         self.assertFalse(args.dry_run)
-        self.assertFalse(args.force)
 
     def test_edit_subcommand_requires_a_patch(self):
         with self.assertRaises(SystemExit):
@@ -234,6 +233,21 @@ class TestCmdModels(LoggerResetTestCase):
         self.assertNotIn("lists no models", out)
 
 
+class TestCmdShow(LoggerResetTestCase):
+    def test_stdout_is_json_even_when_loading_logs_a_warning(self):
+        project_dir = make_temp_project()
+        self.addCleanup(shutil.rmtree, project_dir, ignore_errors=True)
+        write_log(project_dir, *run_events(project_dir))
+        path = Path(project_dir) / "judge_config.json"
+        judge = {**json.loads(path.read_text(encoding="utf-8")), "reasoning_analysis": "typo"}
+        path.write_text(json.dumps(judge), encoding="utf-8")
+
+        with patch("sys.stdout", io.StringIO()) as out, patch("sys.stderr", io.StringIO()) as err:
+            cmd_show(build_parser().parse_args(["show", project_dir]))
+        self.assertEqual(json.loads(out.getvalue())["impact"]["outdated_responses"], 0)
+        self.assertIn("typo", err.getvalue())
+
+
 class TestCmdEdit(LoggerResetTestCase):
     """The one subcommand that exits non-zero, because scripts drive it."""
 
@@ -244,9 +258,9 @@ class TestCmdEdit(LoggerResetTestCase):
     def test_reads_the_patch_from_stdin_and_forwards_the_flags(self, mock_edit):
         mock_edit.return_value = EditResult(ok=True, written=["candidates.json"])
         with patch("sys.stdin", io.StringIO('{"candidates": []}')):
-            cmd_edit(self._args("--dry-run", "--force"))
+            cmd_edit(self._args("--dry-run"))
         mock_edit.assert_called_once_with(
-            "Projects/Foo", {"candidates": []}, dry_run=True, force=True
+            "Projects/Foo", {"candidates": []}, dry_run=True
         )
 
     @patch("prompttestenv.projectedit.edit_project")
@@ -263,7 +277,7 @@ class TestCmdEdit(LoggerResetTestCase):
         cmd_edit(args)
         mock_edit.assert_called_once_with(
             "Projects/Foo", {"judge_config": {"repetitions": 3}},
-            dry_run=False, force=False,
+            dry_run=False,
         )
 
     @patch("prompttestenv.projectedit.edit_project")

@@ -113,10 +113,10 @@ class TestEditingTools(unittest.TestCase):
 
     @patch("prompttestenv.projectedit.read_project")
     def test_read_project_returns_json(self, mock_read):
-        mock_read.return_value = {"candidates": [], "progress_valid": True}
+        mock_read.return_value = {"candidates": [], "impact": None}
         result = self.mcp.tools["prompttest_read_project"]("Projects/Foo")
         mock_read.assert_called_once_with("Projects/Foo")
-        self.assertEqual(json.loads(result), {"candidates": [], "progress_valid": True})
+        self.assertEqual(json.loads(result), {"candidates": [], "impact": None})
 
     @patch("prompttestenv.projectedit.read_project")
     def test_read_project_wraps_exceptions(self, mock_read):
@@ -130,25 +130,22 @@ class TestEditingTools(unittest.TestCase):
         mock_edit.return_value = EditResult(ok=True, written=["candidates.json"])
         patch_doc = {"candidates": [{"name": "A"}]}
         result = self.mcp.tools["prompttest_edit_project"](
-            "Projects/Foo", patch_doc, dry_run=True, force=True
+            "Projects/Foo", patch_doc, dry_run=True
         )
         mock_edit.assert_called_once_with(
-            "Projects/Foo", patch_doc, dry_run=True, force=True
+            "Projects/Foo", patch_doc, dry_run=True
         )
         self.assertEqual(json.loads(result)["written"], ["candidates.json"])
 
     @patch("prompttestenv.projectedit.edit_project")
     def test_edit_project_reports_a_refusal_as_data_not_an_exception(self, mock_edit):
         """A blocked edit is a normal result an agent has to read, not a crash."""
-        mock_edit.return_value = EditResult(
-            ok=False, errors=["This edit changes the config hash"], hash_changed=True
-        )
+        mock_edit.return_value = EditResult(ok=False, errors=["Candidate 'A' has no model."])
         payload = json.loads(
             self.mcp.tools["prompttest_edit_project"]("Projects/Foo", {})
         )
         self.assertFalse(payload["ok"])
-        self.assertTrue(payload["hash_changed"])
-        self.assertIn("config hash", payload["errors"][0])
+        self.assertIn("no model", payload["errors"][0])
 
     @patch("prompttestenv.projectedit.edit_project")
     def test_edit_project_wraps_exceptions(self, mock_edit):

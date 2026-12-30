@@ -4,36 +4,22 @@ This is the headless half of what `prompttestenv editor` does with forms, and
 the only module the CLI, the MCP server and a calling script go through. Both
 paths share `projectio`, so an edit made from here inherits every rule the
 Streamlit editor obeys: byte-faithful writes, the same validation, the same
-refusal to quietly cost someone a finished run.
+account of what the edit means for a finished run.
 
 **Why a patch and not a whole file.** A caller sends only what changes.
 Candidates are identified by `name`, test cases by `id`, and everything the
 patch does not mention survives untouched, extra keys and key order included.
-That matters more here than it looks: three of the four config files feed the
-resume hash as RAW BYTES, so a caller who reads a project, re-serialises it and
-writes it all back would invalidate a run without editing anything. A patch
-cannot make that mistake, because the bytes it does not speak about are never
-rewritten.
+A caller who reads a project, re-serialises it and writes it all back would
+reformat files their author keeps by hand; a patch cannot, because the bytes it
+does not speak about are never rewritten.
 
-**The hash gate.** When a project already holds a progress.jsonl and the edit
-would change the config hash, `edit_project` REFUSES and says so, until the
-caller passes `force=True`. This is the headless equivalent of the editor's
-confirmation dialog, and it exists because the alternative is an agent silently
-discarding an expensive run while tidying up a prompt. Nothing is ever deleted
-either way: the next run renames the log to progress.jsonl.bak.
-
-Three asymmetries worth knowing before reading further:
-
-- Editing only `reasoning_analysis` or the `reasoning_judge` block never trips
-  the gate. `progress` strips both before hashing precisely so that tuning the
-  measurement never costs a re-run of the measured.
-- `group_clusters.json` is not hashed either, and rightly so: it only decides
-  how the report reads the results (the efficiency frontiers), never what was
-  measured, so editing it is always free.
-- `system_prompts/` and `test_files/` are not hashed at all, so changing one
-  never trips the gate either, and a resumed run will happily mix responses
-  produced under the old and the new version. That is the more dangerous of the
-  two, so it comes back as a warning (`projectio.ASSETS_NOT_HASHED`).
+**What an edit means for a finished run.** Editing never puts stored results at
+risk, because `run` stops before touching one that no longer matches. So
+`edit_project` writes the patch and reports the consequences in `impact`, with a
+warning when results already paid for are concerned. `dry_run` asks the same
+question without writing. The one edit no run can notice is a change to the
+contents of `system_prompts/` or `test_files/`, and it always comes back with a
+warning (`projectio.ASSETS_NOT_TRACKED`).
 """
 from __future__ import annotations
 
@@ -85,6 +71,9 @@ class EditResult:
     `written` and `deleted` list project-relative paths, so they name both
     `candidates.json` and `system_prompts/pirate_prompt.txt`. Both empty on a
     patch that changed nothing, which is a success, not a failure.
+
+    `impact` is what the resulting project means for its progress.jsonl (see
+    fingerprints.ChangeSet.to_dict), None without a log to compare with.
     """
 
     ok: bool
@@ -92,9 +81,7 @@ class EditResult:
     deleted: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    hash_changed: bool = False
-    stored_hash: str | None = None
-    new_hash: str = ""
+    impact: dict | None = None
     dry_run: bool = False
 
     def to_dict(self) -> dict:
@@ -118,8 +105,7 @@ class EditResult:
                 parts.append(f"would delete {', '.join(self.deleted)}")
             if not parts:
                 return "Dry run: nothing would change."
-            gate = " Passing force would be required." if self.hash_changed else ""
-            return f"Dry run: {'; '.join(parts)}.{gate}"
+            return f"Dry run: {'; '.join(parts)}."
         parts = []
         if self.written:
             parts.append(f"Wrote {', '.join(self.written)}")
@@ -147,9 +133,8 @@ def read_project(project_dir: str) -> dict:
         project_dir: Path to the benchmark project directory.
 
     Returns:
-        A JSON-serialisable dict. `progress_valid` answers whether an existing
-        progress.jsonl still matches the config on disk; it is True when there
-        is no log at all.
+        A JSON-serialisable dict. `impact` says what the next run would redo or
+        add, given the results already in progress.jsonl; None without a log.
     """
     base = Path(project_dir)
     draft = pio.load_project(project_dir)
@@ -185,9 +170,7 @@ def read_project(project_dir: str) -> dict:
         "test_files": files,
         "errors": status.errors,
         "warnings": status.warnings,
-        "config_hash": status.would_be_hash,
-        "stored_hash": status.stored_hash,
-        "progress_valid": not status.invalidates,
+        "impact": status.impact.to_dict() if status.impact else None,
     }
 
 
@@ -479,46 +462,28 @@ def _asset_plan(draft: pio.ProjectDraft, errors: list[str]) -> list[tuple[str, s
     return plan
 
 
-def _hash_gate_error(status: pio.SaveStatus) -> str:
-    reformat = ""
-    if status.reformat_only:
-        reformat = (
-            f" Reformatting only in {', '.join(status.reformat_only)}: the content "
-            "is unchanged, but those files are hashed byte for byte, so the hash "
-            "changes anyway."
-        )
-    return (
-        f"This edit changes the config hash ({status.stored_hash[:8]} -> "
-        f"{status.would_be_hash[:8]}), so the existing progress.jsonl no longer "
-        f"matches and the next run would rename it to progress.jsonl.bak and start "
-        f"over. Changed: {', '.join(status.changed)}.{reformat} "
-        "Nothing has been written. Pass force to proceed anyway."
-    )
-
-
 def edit_project(
     project_dir: str,
     patch: dict,
     *,
     dry_run: bool = False,
-    force: bool = False,
 ) -> EditResult:
     """Apply a patch document to a project's configuration.
 
-    See the module docstring for the patch language and the hash gate. Never
-    raises: every failure comes back as ``ok=False`` with a populated `errors`,
-    matching the contract the runner entry points keep.
+    HOWTO.md documents the patch language. Never raises: every failure comes
+    back as ``ok=False`` with a populated `errors`, matching the contract the
+    runner entry points keep.
 
     Args:
         project_dir: Path to an existing benchmark project directory.
         patch: The patch document. An empty patch is legal and writes nothing.
         dry_run: Validate and report, but write nothing at all.
-        force: Write even when the edit invalidates an existing progress.jsonl.
 
     Returns:
         An EditResult. `warnings` is populated on success too, and is worth
         surfacing: it carries the missing-attachment and unused-prompt findings
-        that do not block a run but usually mean a typo.
+        that do not block a run but usually mean a typo, and what the edit
+        costs in stored results.
     """
     try:
         if not Path(project_dir).is_dir():
@@ -541,17 +506,14 @@ def edit_project(
         status = pio.save_status(draft)
         warnings = list(status.warnings)
         if plan:
-            warnings.append(pio.ASSETS_NOT_HASHED)
-
+            warnings.append(pio.ASSETS_NOT_TRACKED)
         if status.errors:
-            return EditResult(
-                ok=False,
-                errors=status.errors,
-                warnings=warnings,
-                hash_changed=status.invalidates,
-                stored_hash=status.stored_hash,
-                new_hash=status.would_be_hash,
-            )
+            return _failure(status.errors, warnings)
+
+        impact = status.impact.to_dict() if status.impact else None
+        # Additions alone are no warning: they are what the edit asked for.
+        if status.impact and (status.impact.changes or status.impact.verdict_changes):
+            warnings.append(impact["message"])
 
         would_write = [
             *status.changed,
@@ -559,30 +521,14 @@ def edit_project(
         ]
         would_delete = [f"{kind}/{name}" for kind, name, content in plan if content is None]
 
-        # A dry run answers "what would this do?", so it reports the hash change
-        # rather than refusing over it. Nothing is written either way, and an
-        # agent that has to pass force blindly just to see the answer would be
-        # learning the wrong habit.
         if dry_run:
             return EditResult(
                 ok=True,
                 written=would_write,
                 deleted=would_delete,
                 warnings=warnings,
-                hash_changed=status.invalidates,
-                stored_hash=status.stored_hash,
-                new_hash=status.would_be_hash,
+                impact=impact,
                 dry_run=True,
-            )
-
-        if status.invalidates and not force:
-            return EditResult(
-                ok=False,
-                errors=[_hash_gate_error(status)],
-                warnings=warnings,
-                hash_changed=True,
-                stored_hash=status.stored_hash,
-                new_hash=status.would_be_hash,
             )
 
         written = list(pio.save_project(draft))
@@ -605,9 +551,7 @@ def edit_project(
             written=written,
             deleted=deleted,
             warnings=warnings,
-            hash_changed=status.invalidates,
-            stored_hash=status.stored_hash,
-            new_hash=status.would_be_hash,
+            impact=impact,
         )
     except Exception as exc:
         # As wide as the docstring's "never raises" promises. The two the

@@ -1,8 +1,8 @@
 """Byte-faithful load/serialise of a project's config files.
 
-The four hashed configs, plus the optional ``group_clusters.json``, which
-follows the same fidelity rules but sits outside the run hash and is never
-created by a save that leaves it empty (see EDITABLE_FILENAMES).
+The four mandatory configs, plus the optional ``group_clusters.json``, which
+follows the same fidelity rules but is never created by a save that leaves it
+empty (see OPTIONAL_FILENAMES).
 
 Every interface that edits a project goes through here: the Streamlit editor,
 `projectedit`'s headless API, and therefore the CLI and the MCP server too. It
@@ -10,18 +10,14 @@ lives at package level rather than under `gui/` for exactly that reason.
 
 Why this module exists at all, rather than callers just using the dataclasses:
 
-``progress.calculate_config_hash`` gates run resume, and it hashes
-``candidates.json``, ``test_cases.json`` and ``global_criteria.json`` as RAW
-BYTES (only ``judge_config.json`` is canonicalised). So re-indenting a file,
-reordering its keys, turning an on-disk ``2`` into ``2.0``, or adding a trailing
-newline is enough to make a finished run refuse to resume, with nothing about
-the benchmark actually changed.
-
-Meanwhile both loaders are lossy in the write direction: they silently drop keys
-they do not know, and fill in every key the author omitted. Round-tripping a
-project through ``Candidate.load_all`` would therefore delete a project's extra
-keys, materialise every default the templates deliberately leave out, and
-persist the derived ``resolved_system_instruction``.
+These files are written by hand and kept under version control, so an edit has
+to touch what the author changed and nothing else. The loaders are lossy in the
+write direction: they silently drop keys they do not know, and fill in every key
+the author omitted. Round-tripping a project through ``Candidate.load_all``
+would therefore delete a project's extra keys, materialise every default the
+templates deliberately leave out, persist the derived
+``resolved_system_instruction``, and bury a one-word edit in a diff that
+rewrites the whole file.
 
 So every editor of a project edits RAW DICTS, and this module holds the rules
 that keep "open a project, save it, change nothing" a genuine no-op:
@@ -37,9 +33,8 @@ that keep "open a project, save it, change nothing" a genuine no-op:
 
 The one deliberate exception is a test case's ``file``: its path separators are
 normalised to ``/`` on save (see ``attachment_value``), so a project authored on
-Windows runs on POSIX too. That does change bytes, and therefore the run hash,
-on a project holding backslashes — which both editing paths surface as an
-invalidation warning before anything is written.
+Windows runs on POSIX too. The fingerprints read the normalised paths, so this
+outdates no stored result.
 
 The dataclasses stay the source of truth for defaults — but only where they
 actually hold one. See _LOADER_DEFAULTS.
@@ -52,9 +47,11 @@ from __future__ import annotations
 import ast
 import dataclasses
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
+from prompttestenv.fingerprints import ChangeSet, compare
 from prompttestenv.models import (
     CANDIDATE_ROLE_CANDIDATE,
     DEFAULT_GROUP,
@@ -74,22 +71,21 @@ from prompttestenv.frontier import (
     check_group_clusters,
     reference_warnings,
 )
-from prompttestenv.progress import (
-    HASHED_FILENAMES,
-    config_hash_from_bytes,
-    read_stored_hash,
-)
+from prompttestenv.progress import ProgressState
 
 CANDIDATES_FILE = "candidates.json"
 TEST_CASES_FILE = "test_cases.json"
 JUDGE_CONFIG_FILE = "judge_config.json"
 GLOBAL_CRITERIA_FILE = "global_criteria.json"
 
-# Every JSON file this module reads and writes: the four hashed configs plus
-# group_clusters.json, which is optional and deliberately outside the run hash
-# (it changes how results are read, never what was measured). The fidelity
-# rules apply to it all the same; the hash only ever sees HASHED_FILENAMES.
-EDITABLE_FILENAMES = HASHED_FILENAMES + (GROUP_CLUSTERS_FILE,)
+# Every JSON file this module reads and writes, in the order it reports them.
+EDITABLE_FILENAMES = (
+    CANDIDATES_FILE,
+    JUDGE_CONFIG_FILE,
+    TEST_CASES_FILE,
+    GLOBAL_CRITERIA_FILE,
+    GROUP_CLUSTERS_FILE,
+)
 # Files that may be absent. An absent one whose draft is still empty is never
 # created, so opening and saving a project cannot add a file to it.
 OPTIONAL_FILENAMES = (GROUP_CLUSTERS_FILE,)
@@ -97,17 +93,18 @@ OPTIONAL_FILENAMES = (GROUP_CLUSTERS_FILE,)
 SYSTEM_PROMPTS_DIR = "system_prompts"
 TEST_FILES_DIR = "test_files"
 
-# The two directories a project holds beside its four JSON configs. Neither is
-# part of the run hash, which is the single most surprising thing about them and
-# why every interface that touches one has to say so: see ASSETS_NOT_HASHED.
+# The two directories a project holds beside its JSON configs. A run does not
+# notice when the content of one of their files changes, which is the single most
+# surprising thing about them and why every interface that touches one has to say
+# so: see ASSETS_NOT_TRACKED.
 ASSET_KINDS = (SYSTEM_PROMPTS_DIR, TEST_FILES_DIR)
 
-ASSETS_NOT_HASHED = (
-    "system_prompts/ and test_files/ are not part of the run hash. Only the "
-    "four JSON configs are. Changing one of these does not invalidate "
-    "progress.jsonl, so a resumed run mixes responses produced under the old "
-    "and the new version into one report, with nothing flagging it. Use "
-    "--force-restart if that matters."
+ASSETS_NOT_TRACKED = (
+    "A run does not notice changes to the contents of system_prompts/ and "
+    "test_files/, only to which file is used. After editing one, stored results "
+    "still count as valid, and a report can mix the old and the new version with "
+    "nothing flagging it. Give the file a new name, or use --force-restart, if "
+    "that matters."
 )
 
 # The judge_config.json blocks, in the order the shipped template writes them,
@@ -208,8 +205,7 @@ def preserve_form(original, new):
     """Return `new`, but keep `original`'s literal when they only differ in type.
 
     Guards the no-op-save case: the templates ship ``"repetitions": 2`` as an
-    int, while a numeric input hands back ``2.0``. Same value, different bytes,
-    different run hash.
+    int, while a numeric input hands back ``2.0``. Same value, different bytes.
 
     Booleans are excluded on both sides because ``True == 1`` in Python.
     """
@@ -231,8 +227,8 @@ def preserve_thinking(original, new):
     `thinking` is legally either a bool or one of the strings api.py normalises
     ("true"/"false"/"default"), and the templates use both spellings. A form
     renders it as text, so without this a file holding ``true`` would be
-    rewritten as ``"true"`` — same behaviour, different bytes, different run
-    hash, on an edit the user never made.
+    rewritten as ``"true"`` — same behaviour, different bytes, on an edit the
+    user never made.
     """
     if isinstance(original, bool) and isinstance(new, str):
         if new.strip().lower() == str(original).lower():
@@ -264,8 +260,8 @@ def attachment_value(paths: list[str]) -> str | list[str] | None:
 def merge_preserving_shape(original: dict, new_values: dict, cls: type) -> dict:
     """Merge edited values into a raw dict without disturbing its on-disk shape.
 
-    Key order follows `original`, so a first save does not reshuffle a
-    byte-hashed file. Keys `original` did not have are appended in field order,
+    Key order follows `original`, so a first save does not reshuffle
+    the file. Keys `original` did not have are appended in field order,
     and only when they carry information (see rule 4 in the module docstring).
 
     Args:
@@ -302,8 +298,8 @@ def merge_preserving_shape(original: dict, new_values: dict, cls: type) -> dict:
             # Same spelling rule as for a key already present, applied against
             # the default: ReasoningJudgeSettings.thinking defaults to the bool
             # False while the widget hands back "false", and without this an
-            # untouched form added a reasoning_judge block to a hashed file on
-            # its second run.
+            # untouched form added a reasoning_judge block to the file on its
+            # second run.
             value = preserve_thinking(default, value)
         if name in always or value != default:
             out[name] = value
@@ -385,7 +381,7 @@ def merge_judge(judge: dict, values: dict) -> dict:
 class ProjectDraft:
     """A project's config files, as raw data plus the bytes they came from.
 
-    The four hashed files, plus the optional group_clusters.json in `clusters`
+    The four mandatory files, plus the optional group_clusters.json in `clusters`
     (an empty dict both when the file is absent and when it holds `{}`; `disk`
     tells the two apart).
 
@@ -484,9 +480,8 @@ def _read_raw(path: Path) -> bytes | None:
 def detect_newline(raw: bytes | None) -> str:
     """The line terminator a file already uses, defaulting to LF.
 
-    A checkout made with git's ``core.autocrlf`` holds CRLF, and these files are
-    hashed byte-for-byte, so rewriting them as LF would invalidate a finished
-    run on the very first save.
+    A checkout made with git's ``core.autocrlf`` holds CRLF, and writing LF there
+    would rewrite every line of the file on the very first save.
     """
     return "\r\n" if raw is not None and b"\r\n" in raw else "\n"
 
@@ -572,7 +567,6 @@ def serialize_all(draft: ProjectDraft) -> dict[str, bytes]:
     Returns:
         Maps each of EDITABLE_FILENAMES to the bytes that would be written,
         leaving out an optional file that does not exist and would be empty.
-        Only the HASHED_FILENAMES entries feed the run hash.
     """
     payloads = _payloads(draft)
     return {
@@ -589,7 +583,7 @@ def changed_files(draft: ProjectDraft) -> dict[str, bytes]:
     """The files whose serialised bytes differ from what is on disk.
 
     Rule 5: anything identical is not written at all, so a no-op save touches no
-    mtime and cannot invalidate a run.
+    mtime.
     """
     return {
         name: payload
@@ -877,75 +871,86 @@ def validate(draft: ProjectDraft) -> tuple[list[str], list[str]]:
 class SaveStatus:
     """Everything a caller needs to decide whether, and how, to write a draft.
 
-    Computed in one place because every interface needs the same four answers
-    and gets them wrong differently: what would change, what blocks the write,
-    whether an existing run survives it, and whether the change is real at all.
+    Computed in one place because every interface needs the same answers: what
+    would change on disk, what blocks the write, and what the next run would
+    make of it.
+
+    `impact` is about the draft against progress.jsonl, not against the files,
+    so it still shows an earlier edit that no run has dealt with yet. None when
+    there is no log, or when the two cannot be compared: `errors` or `warnings`
+    then say why.
     """
 
     changed: list[str]
     errors: list[str]
     warnings: list[str]
-    stored_hash: str | None
-    would_be_hash: str
-    invalidates: bool
-    reformat_only: list[str]
+    impact: ChangeSet | None
+
+
+@lru_cache(maxsize=4)
+def _stored_steps(path: str, mtime_ns: int, size: int) -> ProgressState:
+    """The part of a log compare() reads, kept until the file changes.
+
+    The editor asks on every interaction, and a finished log can take a second
+    to parse. The responses themselves are dropped, so what stays in memory is
+    small.
+    """
+    state = ProgressState.load(Path(path).parent)
+
+    def inputs_only(events: dict) -> dict:
+        return {key: {"inputs": event.get("inputs")} for key, event in events.items()}
+
+    return replace(
+        state, events=[], group_verdicts={}, reasoning_events={},
+        gen_events=inputs_only(state.gen_events), eval_events=inputs_only(state.eval_events),
+    )
+
+
+def _run_impact(draft: ProjectDraft) -> ChangeSet | None:
+    """Compare a draft with the project's log; None when there is no log.
+
+    Raises:
+        Exception: Whatever a malformed draft makes the loaders raise, or a
+            log that cannot be read.
+    """
+    log = Path(draft.project_dir) / "progress.jsonl"
+    if not log.is_file():
+        return None
+    stat = log.stat()
+    candidates, judge_config, tests = draft.as_loaded()
+    state = _stored_steps(str(log), stat.st_mtime_ns, stat.st_size)
+    return compare(state, candidates, tests, judge_config)
 
 
 def save_status(draft: ProjectDraft) -> SaveStatus:
-    """Validate a draft and compare it against what is on disk.
-
-    `invalidates` is the expensive one: the project has a progress.jsonl whose
-    stored hash no longer matches what this draft would produce, so the next run
-    renames it to progress.jsonl.bak and starts over. A draft with no log at all
-    can never invalidate anything.
-
-    `reformat_only` names changed files whose JSON content is identical, which
-    is worth surfacing separately: three of the four are hashed byte for byte,
-    so pure reindentation still costs the user their progress.
+    """Validate a draft, compare it with what is on disk and with the log.
 
     Args:
         draft: The draft to inspect. Not modified.
 
     Returns:
-        A SaveStatus. `errors` non-empty must block the write.
+        A SaveStatus. `errors` non-empty must block the write; `impact` never
+        does, since it is `run` that stops before touching a stored result.
     """
-    pending = serialize_all(draft)
-    changed = [
-        name for name in EDITABLE_FILENAMES
-        if name in pending and pending[name] != draft.disk.get(name)
-    ]
+    changed = changed_files(draft)
     errors, warnings = validate(draft)
-
-    stored = read_stored_hash(draft.project_dir)
-    would_be = config_hash_from_bytes(pending)
-
-    # Hashed files only: reformatting an unhashed one costs nothing, and this
-    # list exists to explain a hash change the content does not account for.
-    reformat_only = []
-    for name in changed:
-        if name not in HASHED_FILENAMES:
-            continue
-        try:
-            if json.loads(pending[name]) == json.loads(draft.disk.get(name) or b"null"):
-                reformat_only.append(name)
-        except (ValueError, TypeError):
-            pass
-
+    try:
+        impact = _run_impact(draft)
+    except Exception as exc:
+        # As wide as as_loaded() documents. This function must stay total: it
+        # is what a broken project is repaired through.
+        impact = None
+        if not errors:
+            warnings.append(f"Cannot tell what this means for the stored results: {exc}")
     return SaveStatus(
-        changed=changed,
-        errors=errors,
-        warnings=warnings,
-        stored_hash=stored,
-        would_be_hash=would_be,
-        invalidates=stored is not None and stored != would_be,
-        reformat_only=reformat_only,
+        changed=[name for name in EDITABLE_FILENAMES if name in changed],
+        errors=errors, warnings=warnings, impact=impact,
     )
 
 
 # ── Assets: system_prompts/*.txt and test_files/* ─────────────────────────────
-# Not in the run hash (see ASSETS_NOT_HASHED), but referenced by name from two
-# of the files that are, so deleting one behind a live reference silently breaks
-# the run. Both editing paths share these guards.
+# Referenced by name from two of the config files, so deleting one behind a live
+# reference silently breaks the run. Both editing paths share these guards.
 
 
 def asset_users(draft: ProjectDraft, kind: str, name: str) -> list[str]:

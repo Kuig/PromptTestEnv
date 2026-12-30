@@ -3,7 +3,7 @@
 No Streamlit here: this is the layer both editing paths rest on, the Streamlit
 editor and the headless patch API alike, and it is testable on its own. The
 headline case is
-`test_round_trip_is_byte_identical_and_hash_stable` — everything else exists to
+`test_round_trip_is_byte_identical` — everything else exists to
 keep that true as the code moves.
 """
 from __future__ import annotations
@@ -14,9 +14,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from prompttestenv import projectio as pio
-from prompttestenv.progress import append_event, calculate_config_hash
 from prompttestenv.models import (
     Candidate,
     GlobalCriteria,
@@ -27,9 +27,10 @@ from prompttestenv.models import (
     TestJudgeSettings,
     VerdictJudgeSettings,
 )
-from prompttestenv.progress import HASHED_FILENAMES, calculate_config_hash, config_hash_from_bytes
 
-from testutils import FIXTURES_DIR, make_temp_project
+from testutils import FIXTURES_DIR, make_temp_project, run_events, write_log
+
+MANDATORY_FILES = tuple(n for n in pio.EDITABLE_FILENAMES if n not in pio.OPTIONAL_FILENAMES)
 
 _FIXTURE_PROJECTS = ("smoke_project", "FeaturesTest", "QuickTest", "RemoteLLMTest", "LocalLLMTest")
 
@@ -43,26 +44,23 @@ class TestRoundTripFidelity(unittest.TestCase):
         self.addCleanup(shutil.rmtree, target, ignore_errors=True)
         return target
 
-    def test_round_trip_is_byte_identical_and_hash_stable(self):
+    def test_round_trip_is_byte_identical(self):
         for name in _FIXTURE_PROJECTS:
             with self.subTest(project=name):
                 project_dir = self._copy_fixture(name)
-                before = calculate_config_hash(project_dir)
-
                 draft = pio.load_project(project_dir)
                 pending = pio.serialize_all(draft)
 
-                for filename in HASHED_FILENAMES:
+                for filename in MANDATORY_FILES:
                     self.assertEqual(
                         pending[filename], draft.disk[filename],
                         msg=f"{name}/{filename} would be rewritten by a no-op save",
                     )
-                self.assertEqual(config_hash_from_bytes(pending), before)
 
     def test_no_op_save_writes_nothing(self):
         project_dir = self._copy_fixture("FeaturesTest")
         mtimes = {
-            name: (Path(project_dir) / name).stat().st_mtime_ns for name in HASHED_FILENAMES
+            name: (Path(project_dir) / name).stat().st_mtime_ns for name in MANDATORY_FILES
         }
         draft = pio.load_project(project_dir)
 
@@ -616,38 +614,74 @@ class TestSaveStatus(SharedLayerTestCase):
     def test_freshly_loaded_project_has_nothing_changed(self):
         status = pio.save_status(self.draft)
         self.assertEqual(status.changed, [])
-        self.assertEqual(status.reformat_only, [])
-        self.assertFalse(status.invalidates)
 
-    def test_no_progress_log_never_invalidates(self):
+    def test_no_progress_log_has_no_impact(self):
         self.draft.candidates[0]["temperature"] = 0.123
         status = pio.save_status(self.draft)
         self.assertEqual(status.changed, ["candidates.json"])
-        self.assertIsNone(status.stored_hash)
-        self.assertFalse(status.invalidates)
+        self.assertIsNone(status.impact)
 
-    def test_a_stale_log_invalidates_and_the_hashes_differ(self):
-        append_event(
-            self.project_dir,
-            {"type": "meta", "config_hash": calculate_config_hash(self.project_dir)},
-        )
-        untouched = pio.save_status(pio.load_project(self.project_dir))
-        self.assertFalse(untouched.invalidates)
+    def test_the_impact_follows_the_draft_before_anything_is_saved(self):
+        write_log(self.project_dir, *run_events(self.draft))
+        self.assertEqual(pio.save_status(self.draft).impact.describe_impact(), "")
 
-        draft = pio.load_project(self.project_dir)
-        draft.candidates[0]["temperature"] = 0.123
-        status = pio.save_status(draft)
-        self.assertTrue(status.invalidates)
-        self.assertNotEqual(status.stored_hash, status.would_be_hash)
+        name = self.draft.candidates[0]["name"]
+        self.draft.candidates[0]["temperature"] = 0.123
+        impact = pio.save_status(self.draft).impact
+        self.assertEqual({key.candidate for key in impact.outdated_responses}, {name})
+        self.assertIn(f"candidate '{name}'", impact.describe_impact())
+        self.assertIn("will stop and ask", impact.describe_impact())
 
-    def test_pure_reformatting_is_reported_separately(self):
-        """Same JSON, different bytes: still fatal for a byte-hashed file."""
+    def test_an_added_candidate_outdates_nothing(self):
+        write_log(self.project_dir, *run_events(self.draft))
+        self.draft.candidates.append({"name": "New", "provider": "google", "model": "m"})
+        impact = pio.save_status(self.draft).impact
+        self.assertEqual(impact.changes, ())
+        self.assertEqual({key.candidate for key in impact.new_responses}, {"New"})
+        self.assertNotIn("will stop", impact.describe_impact())
+
+    def test_an_edit_that_only_outdates_the_verdict_says_so(self):
+        write_log(self.project_dir, *run_events(self.draft), {"type": "verdict", "content": "V"})
+        self.draft.judge["verdict_judge"]["model"] = "another"
+        message = pio.save_status(self.draft).impact.describe_impact()
+        self.assertIn("The next run will write it again", message)
+        self.assertNotIn("will stop", message)
+
+    def test_pure_reformatting_is_a_change_on_disk_only(self):
+        """Same JSON, different bytes: a file to write, no result to redo."""
+        write_log(self.project_dir, *run_events(self.draft))
         path = Path(self.project_dir) / "candidates.json"
         data = json.loads(path.read_text(encoding="utf-8"))
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         status = pio.save_status(pio.load_project(self.project_dir))
         self.assertEqual(status.changed, ["candidates.json"])
-        self.assertEqual(status.reformat_only, ["candidates.json"])
+        self.assertEqual(status.impact.describe_impact(), "")
+
+    def test_the_log_is_read_again_only_when_it_changes(self):
+        log = write_log(self.project_dir, *run_events(self.draft))
+        with patch.object(pio.ProgressState, "load", wraps=pio.ProgressState.load) as load:
+            for _ in range(3):
+                pio.save_status(self.draft)
+            self.assertEqual(load.call_count, 1)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "verdict", "content": "V"}) + "\n")
+            impact = pio.save_status(self.draft).impact
+        self.assertEqual(load.call_count, 2)
+        self.assertTrue(impact.to_dict()["verdict_outdated"])
+
+    def test_an_unreadable_log_is_a_warning_and_blocks_nothing(self):
+        (Path(self.project_dir) / "progress.jsonl").write_text("not a log\n", encoding="utf-8")
+        status = pio.save_status(self.draft)
+        self.assertIsNone(status.impact)
+        self.assertEqual(status.errors, [])
+        self.assertTrue(any("first line" in w for w in status.warnings))
+
+    def test_a_draft_that_does_not_load_still_gets_a_status(self):
+        write_log(self.project_dir, *run_events(self.draft))
+        self.draft.candidates.append("oops")
+        status = pio.save_status(self.draft)
+        self.assertIsNone(status.impact)
+        self.assertTrue(any("not an object" in e for e in status.errors))
 
 
 class TestPendingAssets(SharedLayerTestCase):
@@ -763,7 +797,7 @@ class TestAsLoaded(unittest.TestCase):
 
 
 class TestGroupClustersFile(SharedLayerTestCase):
-    """group_clusters.json: edited like the others, never hashed, never created empty."""
+    """group_clusters.json: edited like the others, outdating nothing, never created empty."""
 
     def _path(self) -> Path:
         return Path(self.project_dir) / pio.GROUP_CLUSTERS_FILE
@@ -789,15 +823,12 @@ class TestGroupClustersFile(SharedLayerTestCase):
         pio.save_project(draft)
         self.assertIn(b"\r\n", self._path().read_bytes())
 
-    def test_editing_it_never_changes_the_hash(self):
-        stored = calculate_config_hash(self.project_dir)
-        append_event(self.project_dir, {"type": "meta", "config_hash": stored})
+    def test_editing_it_outdates_nothing(self):
+        write_log(self.project_dir, *run_events(self.draft))
         self.draft.clusters = {"defaults": {"x_axis": "think_tokens"}}
         status = pio.save_status(self.draft)
         self.assertEqual(status.changed, [pio.GROUP_CLUSTERS_FILE])
-        self.assertEqual(status.would_be_hash, stored)
-        self.assertFalse(status.invalidates)
-        self.assertEqual(status.reformat_only, [])
+        self.assertEqual(status.impact.describe_impact(), "")
 
     def test_structure_errors_block_and_unknown_names_warn(self):
         self.draft.clusters = {"defaults": {"x_axis": "cost"}}

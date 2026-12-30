@@ -83,7 +83,10 @@ def cmd_render(args: argparse.Namespace) -> None:
 def cmd_show(args: argparse.Namespace) -> None:
     """Handle the ``show`` subcommand — print the project as JSON."""
     import json
+    import prompttestenv.logger as logger
     from prompttestenv.projectedit import read_project
+    # Anything logged goes to stderr: stdout carries the JSON and nothing else.
+    logger.set_backend("mcp")
     print(json.dumps(read_project(args.project_dir), indent=2, ensure_ascii=False))
 
 
@@ -107,7 +110,7 @@ def cmd_edit(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     result = edit_project(
-        args.project_dir, patch, dry_run=args.dry_run, force=args.force
+        args.project_dir, patch, dry_run=args.dry_run
     )
     for message in result.warnings:
         logger.log_warning(message)
@@ -271,12 +274,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_edit.add_argument(
         "--dry-run",
         action="store_true",
-        help="Report what would change without writing anything.",
-    )
-    p_edit.add_argument(
-        "--force",
-        action="store_true",
-        help="Write even when the edit invalidates an existing progress.jsonl.",
+        help="Report what would change, stored results included, without writing anything.",
     )
     p_edit.set_defaults(func=cmd_edit)
 

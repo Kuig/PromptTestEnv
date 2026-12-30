@@ -37,8 +37,8 @@ OUTPUT_MODES = ("html", "md", "json", "winner_only")
 
 # The default value of a candidate's `role`, a free-text label that groups
 # candidates for the efficiency frontiers: each role gets a frontier of its own
-# (see frontier.py), and nothing else in the run reads it. Hashed like every
-# other candidates.json key, so changing one invalidates an existing run.
+# (see frontier.py), and nothing else in the run reads it, so changing one
+# outdates no stored result.
 CANDIDATE_ROLE_CANDIDATE = "candidate"
 
 # Axes of the reasoning profile. Mirrored as fields on ReasoningUnit and
@@ -53,17 +53,16 @@ def _write_json_atomic(
 ) -> None:
     """Write JSON to `path` atomically, byte-faithfully.
 
-    Three of the four project config files feed the run hash as RAW BYTES (see
-    progress.hashable_bytes), so rewriting a file whose content did not change
-    is enough to make a finished run refuse to resume. Every formatting choice
-    here is therefore explicit rather than left to a default:
+    These files are written by hand and versioned, so an edit must not reformat
+    what it does not change (see projectio.py). Every formatting choice here is
+    therefore explicit rather than left to a default:
 
     - ``newline`` is never left to the platform. Python would otherwise turn
       every ``\\n`` into ``\\r\\n`` on Windows. Callers pass whatever the file
       already used (a repo checked out with ``core.autocrlf`` genuinely holds
       CRLF), and ``"\\n"`` for a file being created.
-    - ``ensure_ascii=False`` matches the canonicalisation in progress.py and
-      keeps non-ASCII prompts readable instead of escaping them.
+    - ``ensure_ascii=False`` keeps non-ASCII prompts readable instead of
+      escaping them.
     - ``trailing_newline`` is likewise preserved from what the file had:
       ``json.dump`` writes none, and the shipped templates disagree among
       themselves.
@@ -124,7 +123,7 @@ def project_name(project_dir: str) -> str:
 
     os.path.basename alone returns "" for a path ending in a separator, which
     is exactly what shell completion produces on Windows, so a run launched as
-    Projects\MyBench\ gave the report an empty title and the JSON an empty
+    ``Projects/MyBench/`` gave the report an empty title and the JSON an empty
     project_name. Lives here because both renderers need it and they are
     deliberately kept free of any import of each other.
 

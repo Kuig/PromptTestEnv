@@ -77,8 +77,8 @@ adapting an example needs no JSON editing.
    including a model the provider does not list, a chat model used for
    embeddings, or thinking enabled on a model that does not reason. **Save**
    stays disabled while there are errors; **Discard** reloads the files from
-   disk. If the project already has a `progress.jsonl` that the save would
-   invalidate, the editor asks for confirmation first.
+   disk. If the project has already been run, the sidebar also says which
+   stored results your changes outdate.
 
 The other tabs (**Test cases**, **Global criteria**, **System prompts**,
 **Test files**, **Group clusters**) adapt the rest of the project the same

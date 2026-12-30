@@ -20,11 +20,10 @@ points only: a typical project marks one "baseline" and leaves the rest at the
 default, and the baseline then sits on a one-point frontier of its own beside
 the others'. A role never removes anyone; that is ``exclude_candidates``'s job.
 
-``group_clusters.json`` is optional and deliberately not part of the run hash
-(progress.HASHED_FILENAMES): it changes how results are read, never what was
-measured, so editing it costs nothing and ``render`` picks it up for free. For
-the same reason nothing in it may ever stop a run: a malformed file degrades to
-the defaults with a warning.
+``group_clusters.json`` is optional and no fingerprint covers it: it changes
+how results are read, never what was measured, so editing it costs nothing and
+``render`` picks it up for free. For the same reason nothing in it may ever stop
+a run: a malformed file degrades to the defaults with a warning.
 
 The same pass yields the overall ranking (FrontierPanels.ranking): one row per
 candidate, ordered by the mean of its per-group mean task scores. It keeps the
