@@ -72,7 +72,7 @@
 </head>
 <body>
     <h1>Benchmark Report: {{ project_name }}</h1>
-    <div class="verdict-box"><b>⚖️ Verdict:</b><br>{{ verdict_html | safe }}</div>
+    <div class="verdict-box"><b>{{ "⚖️ Verdict:" if has_verdict else "📊 Results" }}</b><br>{{ verdict_html | safe }}</div>
     {% if frontier_clusters_html %}
     <div class="verdict-box"><b>Efficiency frontiers by cluster</b> (group_clusters.json)<br><br>{{ frontier_clusters_html | safe }}</div>
     {% endif %}
@@ -308,6 +308,7 @@
             Safety: <b>{{ "🔴 Disabled" if judge_config.test_judge.disable_safety else "🟢 Default" }}</b> | 
             Thinking: <b>{{ format_thinking_value(judge_config.test_judge.thinking) }}</b>
         </div>
+        {% if has_verdict %}
         <div style="margin-top:10px; border-top:1px dashed #ccc; padding-top:10px;">
             <b>Verdict Judge Configuration:</b><br>
             Model: <b>{{ judge_config.verdict_judge.model }}</b> |
@@ -315,7 +316,8 @@
             Safety: <b>{{ "🔴 Disabled" if judge_config.verdict_judge.disable_safety else "🟢 Default" }}</b> |
             Thinking: <b>{{ format_thinking_value(judge_config.verdict_judge.thinking) }}</b>
         </div>
-        {% if judge_config.separate_final_judge %}
+        {% endif %}
+        {% if has_verdict and judge_config.separate_final_judge %}
         <div style="margin-top:10px; border-top:1px dashed #ccc; padding-top:10px;">
             <b>Final Verdict Judge Configuration:</b><br>
             Model: <b>{{ judge_config.separate_final_judge.model }}</b> |

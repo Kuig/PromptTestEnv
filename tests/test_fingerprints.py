@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import prompttestenv.projectio as pio
 from prompttestenv.fingerprints import compare, eval_inputs, gen_inputs, verdict_inputs
 from prompttestenv.models import (
     Candidate,
@@ -83,7 +84,7 @@ class TestClassificationGuard(unittest.TestCase):
         "group_verdicts": {"verdict.scope", "verdict.final"},
         "pass_media_to_judge": {"eval.test_judge"},
         "repetition_delay_seconds": set(), "evaluation_delay_seconds": set(),
-        "max_response_timeout_seconds": set(),
+        "max_response_timeout_seconds": set(), "write_verdict": set(),
         "reasoning_analysis": set(), "reasoning_judge": set(),
         # Blocks, checked field by field below.
         "global_criteria": None, "test_judge": None, "similarity_judge": None,
@@ -303,11 +304,11 @@ class TestRunWithChanges(LoggerResetTestCase, ResidencyResetTestCase):
              patch("prompttestenv.runner.teardown"):
             yield gen, ev, verdict
 
-    def _run(self, on_change="stop", **kwargs):
+    def _run(self, on_change="stop", output_mode="md", **kwargs):
         """Save the project and run it: (responses, scores, verdicts bought, result)."""
         self._save()
         with self._calls() as (gen, ev, verdict):
-            result = run_project(str(self.dir), "md", on_change=on_change, **kwargs)
+            result = run_project(str(self.dir), output_mode, on_change=on_change, **kwargs)
         self.verdict_kwargs = verdict.call_args.kwargs if verdict.called else None
         return gen.call_count, ev.call_count, verdict.call_count, result
 
@@ -441,6 +442,61 @@ class TestRunWithChanges(LoggerResetTestCase, ResidencyResetTestCase):
     def test_a_final_judge_without_group_verdicts_changes_nothing(self):
         self.judge["global_verdict_judge"] = {"provider": "ollama", "model": "own"}
         self.assertEqual(self._bought(), (0, 0, 0))
+
+    def _report(self, result):
+        return json.loads(Path(result.removeprefix("JSON report: ")).read_text(encoding="utf-8"))
+
+    def test_without_a_verdict_none_is_bought_shown_or_worried_about(self):
+        # An outdated verdict in the log, then one the project never had.
+        self.judge["verdict_judge"]["model"] = "v2"
+        for restart in (False, True):
+            for off in ("flag", "key"):
+                with self.subTest(off, restart=restart), patch("prompttestenv.logger.log_info") as info:
+                    self.judge["write_verdict"] = off != "key"
+                    kwargs = {"verdict": False} if off == "flag" else {}
+                    *_, verdicts, result = self._run(
+                        output_mode="json", force_restart=restart, **kwargs)
+                    self.assertEqual(verdicts, 0)
+                    self.assertIsNone(self._report(result)["verdict"])
+                    self.assertNotIn("Writing it again", str(info.call_args_list))
+        # The flag wins over the key, and buys the verdict alone.
+        self.assertEqual(self._bought(verdict=True), (0, 0, 1))
+
+    def test_an_outdated_verdict_is_no_impact_on_a_project_without_one(self):
+        self.judge["verdict_judge"]["model"] = "v2"
+        for write, outdated in ((True, True), (False, False)):
+            self.judge["write_verdict"] = write
+            self._save()
+            impact = pio.save_status(pio.load_project(self.dir)).impact
+            self.assertIs(impact.to_dict()["verdict_outdated"], outdated)
+            self.assertEqual(bool(impact.describe_impact()), outdated)
+
+    def test_md_without_a_verdict_is_refused_before_any_call(self):
+        self.candidates.append({"name": "C", "provider": "ollama", "model": "c"})
+        before = self.log.read_bytes()
+        responses, scores, verdicts, result = self._run(verdict=False)
+        self.assertEqual((responses, scores, verdicts), (0, 0, 0))
+        self.assertTrue(result.startswith("Error: an md report is the verdict alone"), result)
+        self.assertEqual(render_from_progress(str(self.dir), "md", verdict=False), result)
+        self.assertEqual(self.log.read_bytes(), before)
+
+    def test_render_without_a_verdict_needs_only_results(self):
+        self._run(output_mode="winner_only", force_restart=True)
+        lines = self.log.read_text(encoding="utf-8").splitlines(keepends=True)
+        whole = "".join(lines)
+        # Interrupted after a few responses, before any score.
+        interrupted = "".join(line for line in lines if '"type": "eval"' not in line)
+        interrupted = "".join(interrupted.splitlines(keepends=True)[:4])
+        for name, log in (("no verdict", whole), ("interrupted", interrupted)):
+            with self.subTest(name), self._calls() as calls:
+                self.log.write_text(log, encoding="utf-8")
+                self.assertIn("--no-verdict", render_from_progress(str(self.dir), "html"))
+                page = render_from_progress(str(self.dir), "html", verdict=False)
+                self.assertIn("HTML Report", page)
+                report = self._report(render_from_progress(str(self.dir), "json", verdict=False))
+                self.assertIsNone(report["verdict"])
+                self.assertEqual([c.call_count for c in calls], [0, 0, 0])
+                self.assertEqual(self.log.read_text(encoding="utf-8"), log)
 
     def test_a_log_without_inputs_stops_and_can_be_adopted(self):
         lines = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]

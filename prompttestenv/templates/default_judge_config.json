@@ -5,6 +5,7 @@
     "max_response_timeout_seconds": 300,
     "pass_media_to_judge": false,
     "group_verdicts": false,
+    "write_verdict": true,
     "reasoning_analysis": "none",
     "test_judge": {
         "provider": "google",

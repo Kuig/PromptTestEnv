@@ -1092,6 +1092,8 @@ class JudgeConfig:
     max_response_timeout_seconds: float = 240.0
     pass_media_to_judge: bool = False
     group_verdicts: bool = False
+    # False reports charts and tables alone and never calls the verdict judges.
+    write_verdict: bool = True
     reasoning_analysis: str = REASONING_SCOPE_NONE
     global_criteria: GlobalCriteria = field(default_factory=GlobalCriteria)
     test_judge: TestJudgeSettings = field(default_factory=TestJudgeSettings)
@@ -1157,6 +1159,7 @@ class JudgeConfig:
             max_response_timeout_seconds=data.get("max_response_timeout_seconds", 240.0),
             pass_media_to_judge=data.get("pass_media_to_judge", False),
             group_verdicts=data.get("group_verdicts", False),
+            write_verdict=data.get("write_verdict", True),
             reasoning_analysis=_parse_reasoning_scope(
                 data.get("reasoning_analysis", REASONING_SCOPE_NONE)
             ),

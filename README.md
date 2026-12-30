@@ -122,6 +122,7 @@ records to it: they use the stored results as they are, whatever has changed.
 ```powershell
 prompttestenv init Projects/MyBenchmark                        # scaffold a new project
 prompttestenv run Projects/MyBenchmark --output-mode html      # run the benchmark
+prompttestenv run Projects/MyBenchmark --no-verdict            # charts and tables, no verdict call
 prompttestenv run Projects/MyBenchmark --force-restart         # re-run, ignoring progress
 prompttestenv run Projects/MyBenchmark --retry-errors          # redo only the failed steps
 prompttestenv run Projects/MyBenchmark --redo-changed          # redo only what an edit outdated
@@ -150,10 +151,11 @@ a single LLM call**.
 | `json` | `Report/<timestamp>_<N>C_<M>T.json` | The same content the HTML carries, structured for a program instead of a page, **plus** the per-repetition raw values the page reduces to mean and sd. Described field by field in [`report.schema.json`](report.schema.json). |
 | `winner_only` | nothing | One line naming the highest average task score. The cheapest mode: it skips the verdict judge entirely, so it is the one to use for a smoke run. |
 
-One exception to "render rebuilds anything": `winner_only` never calls the verdict
-judge, so it writes no verdict to the log and `render` has nothing to render,
-reporting the progress it found instead. To get a report out of such a run, call
-`run` again with another mode: you pay only the verdict call.
+`--no-verdict` (or `"write_verdict": false` in `judge_config.json`) writes the
+`html` or `json` report without its verdict and calls no verdict judge. It also
+renders a log that holds none, such as a `winner_only` or an interrupted run;
+otherwise `render` only reports the progress it found, and another `run` buys
+just what is missing.
 
 Before reading a JSON export, know that **`-1` means "not measured"** and never a
 low score, while `0.0` in a coverage or a rate is a real measurement. See
@@ -192,9 +194,9 @@ Public surface exposed by `from prompttestenv import ...`:
 | Name | Kind | Signature | Description |
 |---|---|---|---|
 | `init_project` | function | `init_project(project_dir: str) -> None` | Scaffold a new benchmark project directory with default config files. |
-| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop") -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). |
+| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop", verdict: bool \| None = None) -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). `verdict` overrides the project's `write_verdict`. |
 | `analyze_project` | function | `analyze_project(project_dir: str, force_reanalyze: bool = False) -> str` | Run only the reasoning-analysis phase over the traces already in `progress.jsonl`. No generation and no judging calls. |
-| `render_from_progress` | function | `render_from_progress(project_dir: str, output_mode: str = "html") -> str` | Regenerate the report from an existing `progress.jsonl`, in any output mode, with no LLM calls. Returns a progress summary instead when the log holds no verdict. |
+| `render_from_progress` | function | `render_from_progress(project_dir: str, output_mode: str = "html", verdict: bool \| None = None) -> str` | Regenerate the report from an existing `progress.jsonl`, in any output mode, with no LLM calls. Returns a progress summary instead when the log holds no verdict, unless `verdict` is `False`. |
 | `read_project` | function | `read_project(project_dir: str) -> dict` | The project's whole configuration as plain data, plus its validation findings and what the next run would redo or add (`impact`). |
 | `edit_project` | function | `edit_project(project_dir: str, patch: dict, *, dry_run: bool = False) -> EditResult` | Apply a partial patch to the config files, and report which stored results it outdates. Never raises. See [Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor). |
 | `list_catalog` | function | `list_catalog(provider: str \| None = None, *, probe_local: bool = True, timeout: float = 15.0) -> dict` | The usable providers, or one provider's models with the capabilities it reports (`null` means unknown). Never raises: a failure is in `error`. |

@@ -390,13 +390,13 @@ class TestScoreTables(unittest.TestCase):
                 )
             self.results.append(row)
 
-    def _html(self, grouped=True, frontiers=None):
-        verdict = json.dumps({
+    def _html(self, grouped=True, frontiers=None, verdict=True):
+        text = json.dumps({
             "is_grouped": True, "groups": [{"group_name": "G&1", "verdict": "x"}],
             "global_verdict": "y",
         }) if grouped else "plain"
         path = generate_html_report(
-            self.project_dir, self.results, self.candidates, verdict,
+            self.project_dir, self.results, self.candidates, text if verdict else None,
             GlobalCriteria(mode="none"), JudgeConfig(), frontiers=frontiers,
         )
         return Path(path).read_text(encoding="utf-8")
@@ -415,6 +415,22 @@ class TestScoreTables(unittest.TestCase):
         self.assertIn(">8.50</span></td>", matrix)
         self.assertIn(">3.00</span> (1/2)</td>", matrix)
         self.assertIn("<td>N/A</td>", matrix)
+
+    def test_without_a_verdict_the_figures_stay_and_the_judges_go(self):
+        page = self._html(verdict=False)
+        body = page[page.index("<body>"):]
+        self.assertNotIn("Verdict", body)
+        self.assertLess(body.index("score-matrix"), body.index("<strong>G&amp;1</strong>"))
+        self.assertIn("G&amp;1: every candidate", body)
+        self.assertIn("G2: every candidate", body)
+        self.assertEqual(body.count("class=\"frontier-svg\""), 3)
+
+    def test_without_a_verdict_one_group_gets_one_plot_and_one_table(self):
+        self.results = self.results[:1]
+        body = self._html(verdict=False).split("<body>")[1]
+        self.assertNotIn("score-matrix", body)
+        self.assertEqual(body.count('class="score-table"'), 1)
+        self.assertEqual(body.count("class=\"frontier-svg\""), 1)
 
     def test_ungrouped_verdict_gets_one_pooled_table(self):
         page = self._html(grouped=False)

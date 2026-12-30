@@ -175,28 +175,36 @@ class TestCmdHandlers(LoggerResetTestCase):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--output-mode", "md"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "md", False, False, "stop")
+        mock_run.assert_called_once_with("Projects/Foo", "md", False, False, "stop", None)
 
     @patch("prompttestenv.runner.run_project")
     def test_cmd_run_forwards_retry_errors(self, mock_run):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--retry-errors"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop")
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", None)
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_cmd_render_delegates(self, mock_render):
         mock_render.return_value = "done"
         args = build_parser().parse_args(["render", "Projects/Foo"])
         cmd_render(args)
-        mock_render.assert_called_once_with("Projects/Foo", "html")
+        mock_render.assert_called_once_with("Projects/Foo", "html", None)
+
+    def test_run_and_render_forward_the_verdict_choice(self):
+        for command, target in ((cmd_run, "run_project"), (cmd_render, "render_from_progress")):
+            for flag, expected in (("--verdict", True), ("--no-verdict", False)):
+                with self.subTest(target, flag=flag), \
+                        patch(f"prompttestenv.runner.{target}", return_value="done") as mock:
+                    command(build_parser().parse_args([command.__name__[4:], "Projects/Foo", flag]))
+                    self.assertIs(mock.call_args.args[-1], expected)
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_cmd_render_forwards_the_output_mode(self, mock_render):
         mock_render.return_value = "done"
         args = build_parser().parse_args(["render", "Projects/Foo", "--output-mode", "json"])
         cmd_render(args)
-        mock_render.assert_called_once_with("Projects/Foo", "json")
+        mock_render.assert_called_once_with("Projects/Foo", "json", None)
 
 
 class TestCmdModels(LoggerResetTestCase):

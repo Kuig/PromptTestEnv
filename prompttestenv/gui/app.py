@@ -30,6 +30,12 @@ _ON_CHANGE_LABELS = {
     ON_CHANGE_KEEP: "Keep them as valid",
 }
 
+_VERDICT_LABELS = {
+    None: "As the project says",
+    True: "Yes",
+    False: "No, charts and tables only",
+}
+
 st.session_state.setdefault("project_dir", "")
 st.session_state.setdefault("pending_action", None)
 st.session_state.setdefault("last_result", None)
@@ -47,6 +53,11 @@ with st.sidebar:
 
     st.divider()
     output_mode = st.selectbox("Output mode", ["html", "md", "json", "winner_only"])
+    verdict = st.selectbox(
+        "Verdict in the report", list(_VERDICT_LABELS), format_func=_VERDICT_LABELS.get,
+        help="Without it no verdict judge is called. Only for html and json: "
+             "md is the verdict alone, and winner_only never has one.",
+    )
     force_restart = st.checkbox("Force restart (ignore progress)")
     on_change = st.selectbox(
         "If settings behind stored results changed", ON_CHANGE_MODES,
@@ -107,14 +118,14 @@ if pending:
                 st.session_state.last_result = ("success", f"Initialized: {pdir}")
             elif action == "run":
                 result = run_project(
-                    pdir, output_mode, force_restart, retry_errors, on_change
+                    pdir, output_mode, force_restart, retry_errors, on_change, verdict
                 )
                 st.session_state.last_result = (status_of(result), result)
             elif action == "analyze":
                 result = analyze_project(pdir, force_reanalyze)
                 st.session_state.last_result = (status_of(result), result)
             elif action == "render":
-                result = render_from_progress(pdir, output_mode)
+                result = render_from_progress(pdir, output_mode, verdict)
                 st.session_state.last_result = (status_of(result), result)
         except Exception as exc:
             st.session_state.last_result = ("error", f"Error: {exc}")

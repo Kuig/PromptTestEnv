@@ -278,7 +278,7 @@ def generate_html_report(
     project_dir: str,
     results: list[TestCaseResult],
     candidates: list[Candidate],
-    verdict_text: str,
+    verdict_text: str | None,
     global_criteria: GlobalCriteria,
     judge_config: JudgeConfig,
     filename: str = "report_benchmark.html",
@@ -298,7 +298,8 @@ def generate_html_report(
         project_dir: Path to the benchmark project directory.
         results: Completed test case results, reasoning already attached.
         candidates: Resolved candidate configurations.
-        verdict_text: The verdict as stored, grouped JSON or plain text.
+        verdict_text: The verdict as stored, grouped JSON or plain text, or
+            None for a report of charts and tables alone.
         global_criteria: The project's global criteria.
         judge_config: The project's judge configuration.
         filename: Report file name, written under ``Report/``.
@@ -311,7 +312,7 @@ def generate_html_report(
     """
     if frontiers is None:
         frontiers = build_panels(candidates, results)
-    verdict_data = parse_grouped_verdict(verdict_text)
+    verdict_data = parse_grouped_verdict(verdict_text) if verdict_text is not None else None
     is_grouped = verdict_data is not None
     show_tables = frontiers.include_score_tables
 
@@ -324,6 +325,18 @@ def generate_html_report(
     def beside(figure: str, table: str) -> str:
         return f'<div class="score-row">{figure}{table}</div>' if table else figure
 
+    def group_section(name: str) -> str:
+        # Looked up by name: a stored verdict may predate a group rename, and a
+        # group with no panel simply gets no plot and no table.
+        panel = frontiers.group_panel(name)
+        if panel is None:
+            return ""
+        table = (
+            render_score_table(frontiers.group_stats[panel.name], f"{panel.name}: every candidate")
+            if show_tables else ""
+        )
+        return beside(render_panel_html(panel), table)
+
     if is_grouped:
         verdict_html = ""
         for g in verdict_data["groups"]:
@@ -332,15 +345,7 @@ def generate_html_report(
             group_name = html.escape(str(g["group_name"]))
             verdict_html += f"<details>\n<summary><strong>Verdict for Group: {group_name}</strong></summary>\n<div style='padding-top: 10px;'>\n"
             verdict_html += md_to_html(g["verdict"])
-            # Looked up by name: a stored verdict may predate a group rename,
-            # and a group with no panel simply gets no plot and no table.
-            panel = frontiers.group_panel(str(g["group_name"]))
-            if panel is not None:
-                table = (
-                    render_score_table(frontiers.group_stats[panel.name], f"{panel.name}: every candidate")
-                    if show_tables else ""
-                )
-                verdict_html += beside(render_panel_html(panel), table)
+            verdict_html += group_section(str(g["group_name"]))
             verdict_html += "\n</div>\n</details>\n<br>\n"
         verdict_html += "<details open>\n<summary><strong>Global Verdict</strong></summary>\n<div style='padding-top: 10px;'>\n"
         verdict_html += md_to_html(verdict_data["global_verdict"])
@@ -348,8 +353,17 @@ def generate_html_report(
             verdict_html += render_group_matrix(frontiers)
         verdict_html += render_panel_html(frontiers.overall)
         verdict_html += "\n</div>\n</details>"
+    elif verdict_text is None and len(frontiers.groups) > 1:
+        # The grouped report's figures without its text, overview first.
+        verdict_html = render_group_matrix(frontiers) if show_tables else ""
+        verdict_html += render_panel_html(frontiers.overall)
+        for panel in frontiers.groups:
+            verdict_html += (
+                f"<details open><summary><strong>{html.escape(panel.name)}</strong></summary>"
+                f"{group_section(panel.name)}</details>\n"
+            )
     else:
-        verdict_html = md_to_html(verdict_text)
+        verdict_html = md_to_html(verdict_text or "")
         table = (
             render_score_table(stats, "Every candidate, pooled across all test cases")
             if show_tables else ""
@@ -381,6 +395,7 @@ def generate_html_report(
     html_content = template.render(
         project_name=project_name(project_dir),
         verdict_html=verdict_html,
+        has_verdict=verdict_text is not None,
         frontier_clusters_html=frontier_clusters_html,
         candidates=candidates,
         results=results,

@@ -309,7 +309,7 @@ def generate_json_report(
     project_dir: str,
     results: list[TestCaseResult],
     candidates: list[Candidate],
-    verdict_text: str,
+    verdict_text: str | None,
     global_criteria: GlobalCriteria,
     judge_config: JudgeConfig,
     filename: str = "report_benchmark.json",
@@ -335,7 +335,8 @@ def generate_json_report(
         project_dir: Path to the benchmark project directory.
         results: Completed test case results, reasoning already attached.
         candidates: Resolved candidate configurations.
-        verdict_text: The verdict as stored, grouped JSON or plain text.
+        verdict_text: The verdict as stored, grouped JSON or plain text, or
+            None for a report without one.
         global_criteria: The project's global criteria.
         judge_config: The project's judge configuration.
         filename: Report file name, written under ``Report/``.
@@ -393,7 +394,7 @@ def generate_json_report(
         "schema_version": JSON_SCHEMA_VERSION,
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "project_name": project_name(project_dir),
-        "verdict": _verdict_block(verdict_text),
+        "verdict": _verdict_block(verdict_text) if verdict_text is not None else None,
         "configuration": _configuration_block(candidates, global_criteria, judge_config),
         "aggregate": aggregate,
         "group_aggregate": _group_aggregate_block(frontiers),

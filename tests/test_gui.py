@@ -85,6 +85,18 @@ class TestGuiApp(LoggerResetTestCase):
         self.assertEqual(list(at.success), [])
         self.assertTrue(any("No progress found" in w.value for w in at.warning))
 
+    def test_the_verdict_menu_reaches_the_render(self):
+        for choice in (None, True, False):
+            with self.subTest(choice), patch(
+                    "prompttestenv.runner.render_from_progress", return_value="done") as render:
+                at = self._fresh_app()
+                at.text_input[0].set_value("some/project")
+                next(s for s in at.selectbox if s.label == "Verdict in the report").set_value(choice)
+                at.run()
+                next(b for b in at.button if b.label == "📊 Render from Progress").click()
+                at.run()
+                render.assert_called_once_with("some/project", "html", choice)
+
 
 class TestReportPath(LoggerResetTestCase):
     """The success banner offers the report file instead of repeating its path."""

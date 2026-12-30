@@ -62,6 +62,7 @@ This is the core engine configuration file. It dictates how the framework behave
 - `max_response_timeout_seconds` *(float)*: Maximum wait for any single LLM call: candidate generation, the test judge and the reasoning judge alike (default: `240.0` when the key is absent, though a scaffolded `judge_config.json` writes `300`). Overrunning it never aborts the run. A candidate that times out has its response recorded as `[TIMEOUT EXCEEDED]` and is then judged like any other response, so it earns a real low score; a *judge* that times out yields the `-1` "not measured" sentinel instead, which is excluded from the averages.
 - `pass_media_to_judge` *(boolean)*: If `true`, every file attached in the test case is also sent to the judge as "ground truth" context, preceded by a system note naming them. It is a project-wide switch, and it only reaches the `llm-judge` evaluators: `similarity` and `assert` score the response text alone by design.
 - `group_verdicts` *(boolean)*: If `true`, the framework will generate specific verdicts for each `group` defined in `test_cases.json`, plus a global overview.
+- `write_verdict` *(boolean)*: If `false`, reports carry charts and tables only and no verdict judge is called (default: `true`). `--verdict` and `--no-verdict` override it for one command, see [section 3](#reports-without-a-verdict). Changing it outdates nothing.
 - `reasoning_analysis` *(string)*: How much of the run the reasoning-analysis phase covers: `"none"`, `"best"` or `"all"`. See section E below.
 
 **`test_judge` Options:**
@@ -276,12 +277,11 @@ of it, and you can usually render the others later, from the same run, for free:
 prompttestenv render Projects/MyNewTest --output-mode json
 ```
 
-`render` makes no LLM call when the run already produced its verdict, so
-changing your mind about the format costs nothing. The exception is
-`winner_only`, which skips the verdict judge and therefore writes no verdict at
-all: `render` on such a run reports the progress it found instead of a report. To
-get one, run the project again with another mode, which restores generation and
-evaluation from the log and pays only for the verdict call.
+`render` never makes an LLM call, so changing your mind about the format costs
+nothing. It needs a verdict in the log, though, and a `winner_only` or
+interrupted run has none: `render` then reports the progress it found. Either run
+the project again with another mode, which pays only for what is missing, or
+render [without a verdict](#reports-without-a-verdict).
 
 | Mode | Pick it when |
 |---|---|
@@ -289,6 +289,26 @@ evaluation from the log and pays only for the verdict call.
 | `md` | You want the conclusion and nothing else: to paste into a message, hand to someone who will not read a statistics table, or feed to an LLM that is orchestrating PromptTestEnv and must not spend its whole context on the report. It contains the verdict text alone, by design. |
 | `json` | Something other than a person consumes the result: a script, a dashboard, a spreadsheet. Same content as the HTML, plus the individual per-repetition values the page averages away. The format is documented in `report.schema.json` at the repo root. |
 | `winner_only` | You just want to know whether the run worked. It prints one line and skips the verdict judge entirely, so it is the cheapest way to smoke-test a change. |
+
+### Reports without a verdict
+
+The verdict is the only part of a report an LLM writes. When the plots and the
+score tables are enough, leave it out:
+
+```powershell
+prompttestenv run Projects/MyNewTest --no-verdict      # no verdict judge is called
+prompttestenv render Projects/MyNewTest --no-verdict   # works on any log with results
+```
+
+To make it the project's default, set `"write_verdict": false` in
+`judge_config.json`; `--verdict` then asks for one just this time. A run with the
+verdict after one without it buys only the verdict calls.
+
+The HTML keeps the structure of a grouped report: the score matrix and the "All
+tests" frontier first, then the plot and the table of each group. In the JSON,
+`verdict` is `null`. A verdict already in the log stays there and is not shown.
+`md` is the verdict alone, so it refuses to run without one, and `winner_only`
+never had one.
 
 ### Reading a JSON export
 
@@ -645,7 +665,8 @@ actually call:
   calling `similarity()`, or the reasoning analysis); `pass_media_to_judge` is on
   and the test judge cannot take an attachment it would be sent; or `anthropic`
   is the test judge or the reasoning judge (see the known limit in section 2C).
-  The verdict judge is not checked under `winner_only`, which never calls it.
+  The verdict judges are not checked under `winner_only` or without a verdict,
+  since they are never called.
 - **Warnings, for the candidates.** A candidate whose provider cannot take a
   test's attachment will skip that test (see
   [section 6](#two-outcomes-that-are-not-failures)), an unknown candidate

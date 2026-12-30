@@ -59,7 +59,7 @@ def cmd_run(args: argparse.Namespace) -> None:
         args.usage_error("--force-restart discards the log that --retry-errors repairs: use one of them")
     result = run_project(
         args.project_dir, args.output_mode, args.force_restart, args.retry_errors,
-        args.on_change,
+        args.on_change, args.verdict,
     )
     logger.log_info(result)
 
@@ -76,7 +76,7 @@ def cmd_render(args: argparse.Namespace) -> None:
     """Handle the ``render`` subcommand."""
     from prompttestenv.runner import render_from_progress
     import prompttestenv.logger as logger
-    result = render_from_progress(args.project_dir, args.output_mode)
+    result = render_from_progress(args.project_dir, args.output_mode, args.verdict)
     logger.log_info(result)
 
 
@@ -182,6 +182,15 @@ def cmd_editor(args: argparse.Namespace) -> None:
     subprocess.run([sys.executable, "-m", "streamlit", "run", str(Path(__file__).parent / "gui" / "editor.py")])
 
 
+def _add_verdict_option(parser: argparse.ArgumentParser) -> None:
+    """Add ``--verdict`` / ``--no-verdict``, shared by ``run`` and ``render``."""
+    parser.add_argument(
+        "--verdict", action=argparse.BooleanOptionalAction, default=None,
+        help="Report with the judge-written verdict, or with charts and tables alone "
+             "and no verdict call (default: the project's write_verdict).",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -202,6 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="html",
         help="Report format (default: html).",
     )
+    _add_verdict_option(p_run)
     p_run.add_argument(
         "--retry-errors",
         action="store_true",
@@ -251,6 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="html",
         help="Report format (default: html).",
     )
+    _add_verdict_option(p_render)
     p_render.set_defaults(func=cmd_render)
 
     p_show = subparsers.add_parser(

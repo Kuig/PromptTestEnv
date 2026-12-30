@@ -471,7 +471,8 @@ def compare(
             touched.setdefault(difference, (set(), set()))[1].add(key)
 
     verdict_changes: tuple[Change, ...] = ()
-    if state.verdict is not None:
+    # An outdated verdict only matters to a project that wants one.
+    if state.verdict is not None and judge_config.write_verdict:
         current = verdict_inputs(candidates, {t.id: t.group for t in test_cases}, judge_config)
         verdict_changes = tuple(
             Change(component, id_, stored, value, recorded=recorded)

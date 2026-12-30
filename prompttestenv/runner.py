@@ -120,7 +120,8 @@ def _generate_output(
         candidates: Resolved candidate configurations.
         results: Completed test case results.
         project_dir: Benchmark project directory path.
-        judge_config: JudgeConfig instance.
+        judge_config: JudgeConfig instance. With write_verdict off the report
+            carries no verdict, not even one the log holds.
         global_criteria: GlobalCriteria instance.
         progress_state: Current progress state.
         verdict_is_stale: If True, a stored verdict describes results this run
@@ -139,9 +140,12 @@ def _generate_output(
 
     frontiers = _build_frontiers(project_dir, candidates, results)
 
+    verdict = None
+    if not judge_config.write_verdict:
+        logger.log_info("Reporting without a verdict.")
     # "is not None", so that an empty verdict an older log stored is rendered as
     # it is by `render` rather than bought again.
-    if progress_state.verdict is not None and not verdict_is_stale:
+    elif progress_state.verdict is not None and not verdict_is_stale:
         verdict = progress_state.verdict
         logger.log_info("Verdict resumed from log.")
     else:
@@ -175,15 +179,6 @@ def _generate_output(
     now_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     base_filename = f"{now_str}_{len(candidates)}C_{len(results)}T"
 
-    verdict_for_md = verdict
-    grouped = parse_grouped_verdict(verdict)
-    if grouped is not None:
-        md_text = ""
-        for g in grouped["groups"]:
-            md_text += f"# VERDICT FOR GROUP: {g['group_name']}\n{g['verdict']}\n\n"
-        md_text += f"# GLOBAL VERDICT\n{grouped['global_verdict']}\n"
-        verdict_for_md = md_text
-
     if output_mode == "json":
         json_file = generate_json_report(
             project_dir, results, candidates, verdict, global_criteria, judge_config,
@@ -193,6 +188,15 @@ def _generate_output(
         return f"JSON report: {json_file}"
 
     if output_mode == "md":
+        # _with_verdict_choice refuses md without a verdict at the entry points.
+        verdict_for_md = verdict or ""
+        grouped = parse_grouped_verdict(verdict_for_md)
+        if grouped is not None:
+            md_text = ""
+            for g in grouped["groups"]:
+                md_text += f"# VERDICT FOR GROUP: {g['group_name']}\n{g['verdict']}\n\n"
+            md_text += f"# GLOBAL VERDICT\n{grouped['global_verdict']}\n"
+            verdict_for_md = md_text
         report_dir = os.path.join(project_dir, "Report")
         os.makedirs(report_dir, exist_ok=True)
         md_file = os.path.join(report_dir, f"{base_filename}.md")
@@ -243,6 +247,31 @@ def _invalid_on_change(on_change: str) -> str | None:
     if on_change in ON_CHANGE_MODES:
         return None
     return f"Error: unknown on_change {on_change!r}. Valid: {', '.join(ON_CHANGE_MODES)}."
+
+
+def _with_verdict_choice(
+    judge_config: JudgeConfig, verdict: bool | None, output_mode: str,
+) -> JudgeConfig | str:
+    """Settle whether this report has a verdict, before anything is paid for.
+
+    Args:
+        judge_config: The project's judge configuration.
+        verdict: The caller's choice, or None to leave it to the project.
+        output_mode: The requested report format.
+
+    Returns:
+        The configuration with write_verdict settled, or an error string when
+        the format is made of the verdict alone and there is to be none.
+    """
+    if verdict is not None:
+        judge_config = replace(judge_config, write_verdict=verdict)
+    if output_mode == "md" and not judge_config.write_verdict:
+        return (
+            "Error: an md report is the verdict alone, and this one is to have none "
+            "(write_verdict is false, or --no-verdict / verdict=False was given). "
+            "Use html or json, or ask for the verdict with --verdict (verdict=True)."
+        )
+    return judge_config
 
 
 def _changed_since_stored(changes: ChangeSet) -> str:
@@ -317,6 +346,7 @@ def run_project(
     force_restart: bool = False,
     retry_errors: bool = False,
     on_change: str = ON_CHANGE_STOP,
+    verdict: bool | None = None,
 ) -> str:
     """Execute the benchmark on an existing project directory.
 
@@ -341,6 +371,11 @@ def run_project(
             steps; 'keep' records in the log that they are still valid, so
             later runs do not ask again. A verdict that no longer matches is
             written again either way, unless 'keep' covers it.
+        verdict: Whether the report has a verdict. False calls no verdict
+            judge and reports charts and tables alone, which 'md' cannot do;
+            a later run with a verdict then buys only that. None follows the
+            project's write_verdict. Irrelevant to 'winner_only', which never
+            writes one.
 
     Returns:
         A one-line status string, never a bare path: `Error: ...` (or
@@ -383,6 +418,9 @@ def run_project(
     if isinstance(loaded, str):
         return loaded
     candidates, judge_config, test_cases = loaded
+    judge_config = _with_verdict_choice(judge_config, verdict, output_mode)
+    if isinstance(judge_config, str):
+        return judge_config
 
     # Before start_log, so a typo'd path does not even create an empty
     # progress.jsonl, and before any LLM call is made. analyze_project and
@@ -402,7 +440,7 @@ def run_project(
     # take an attachment only skips that test, so that is announced.
     capability_errors, capability_warnings = offline_findings(
         candidates, judge_config, test_cases, project_dir,
-        verdict=output_mode != "winner_only",
+        verdict=judge_config.write_verdict and output_mode != "winner_only",
     )
     for warning in capability_warnings:
         logger.log_warning(f"Capability check: {warning}")
@@ -524,7 +562,7 @@ def run_project(
     incomplete = progress_state.verdict is not None and is_incomplete_verdict(progress_state.verdict)
     outdated = changes.verdict_components
     known_group_verdicts = None
-    if (incomplete or outdated) and output_mode != "winner_only":
+    if (incomplete or outdated) and judge_config.write_verdict and output_mode != "winner_only":
         if incomplete:
             logger.log_warning("The stored verdict has an empty part. Writing it again.")
         else:
@@ -620,18 +658,25 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
         f"{done}/{len(in_scope)} traces analyzed."
     )
 
-def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
+def render_from_progress(
+    project_dir: str, output_mode: str = "html", verdict: bool | None = None,
+) -> str:
     """Regenerate the report from an existing progress.jsonl without re-running.
 
     Args:
         project_dir: Path to the benchmark project directory.
         output_mode: Report format — 'html', 'md', 'json' or 'winner_only'.
+        verdict: Whether the report has a verdict. False leaves it out and so
+            renders any log with results, one with no verdict or an
+            interrupted run included; 'md' cannot do it. True only shows a
+            stored verdict: rendering never buys one. None follows the
+            project's write_verdict.
 
     Returns:
         A one-line status string, never a bare path: a confirmation naming
-        the report file (see run_project's own Returns) when the log holds a
-        verdict, `Error: ...` on failure, or a partial-progress summary when
-        the log has no verdict yet to render from.
+        the report file (see run_project's own Returns), `Error: ...` on
+        failure, or a partial-progress summary when the report should have a
+        verdict and the log holds none yet.
     """
     invalid = _invalid_output_mode(output_mode)
     if invalid:
@@ -641,6 +686,9 @@ def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
     if isinstance(loaded, str):
         return loaded
     candidates, judge_config, test_cases = loaded
+    judge_config = _with_verdict_choice(judge_config, verdict, output_mode)
+    if isinstance(judge_config, str):
+        return judge_config
 
     try:
         progress_state = ProgressState.load(project_dir)
@@ -724,18 +772,27 @@ def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
             "describe a trace that was regenerated afterwards. Run 'prompttestenv analyze' "
             "to redo them."
         )
-    if progress_state.stale_verdict:
+    if progress_state.stale_verdict and judge_config.write_verdict:
         logger.log_warning(
             "The stored verdict predates the latest results and is rendered as it is. "
             "Run the project again to have it written from what the log holds now."
         )
 
-    if progress_state.verdict is not None:
-        if is_incomplete_verdict(progress_state.verdict):
+    if judge_config.write_verdict:
+        renderable = progress_state.verdict is not None
+        if renderable and is_incomplete_verdict(progress_state.verdict):
             logger.log_warning(
                 "The stored verdict has an empty part and is rendered as it is. "
                 "Run the project again to have it completed."
             )
+    else:
+        renderable = bool(progress_state.gen_events)
+        if renderable and changes.new_responses:
+            logger.log_warning(
+                f"{len(changes.new_responses)} response(s) are still missing from the log, "
+                "so the report covers part of the project."
+            )
+    if renderable:
         return _generate_output(
             output_mode, candidates, results, project_dir, judge_config, global_criteria, progress_state
         )
@@ -743,5 +800,7 @@ def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
     return (
         f"Partial progress: "
         f"{len(progress_state.completed_gen)} generation(s) and "
-        f"{len(progress_state.completed_eval)} evaluation(s) found."
+        f"{len(progress_state.completed_eval)} evaluation(s) found, and no verdict. "
+        "Run the project to complete it, or render charts and tables alone with "
+        "--no-verdict (verdict=False)."
     )

@@ -239,6 +239,7 @@ _JUDGE_TOP_KEYS = {
     "jc:eval_delay": "evaluation_delay_seconds",
     "jc:media": "pass_media_to_judge",
     "jc:groups": "group_verdicts",
+    "jc:verdict": "write_verdict",
     "jc:scope": "reasoning_analysis",
 }
 
@@ -631,7 +632,8 @@ def _online_warnings() -> list[str]:
     except Exception:
         return []  # validate() reports what is malformed
     return catalog.online_findings(candidates, judge_config, tests,
-                                   _catalog_cache()["models"])
+                                   _catalog_cache()["models"],
+                                   verdict=judge_config.write_verdict)
 
 
 def _thinking_widget(label_prefix: str, current, key: str) -> None:
@@ -1123,6 +1125,10 @@ with tab_judge:
 
         st.checkbox("Pass attachments to the judge too",
                     value=bool(draft.judge.get("pass_media_to_judge", False)), key=_skey("jc:media"))
+        st.checkbox("Write a verdict", value=bool(draft.judge.get("write_verdict", True)),
+                    key=_skey("jc:verdict"),
+                    help="Off, reports hold charts and tables only and no verdict judge is "
+                         "called. One run can choose otherwise with --verdict or --no-verdict.")
         st.checkbox("One verdict per group (plus a global one)",
                     value=bool(draft.judge.get("group_verdicts", False)), key=_skey("jc:groups"))
 
@@ -1175,6 +1181,8 @@ with tab_judge:
 
     with st.expander("Verdict judge"):
         block = _block("verdict_judge")
+        if not draft.judge.get("write_verdict", True):
+            st.info("\"Write a verdict\" is off, so this judge is not called.")
         _judge_common(block, "vj", VerdictJudgeSettings, safety=True)
         st.text_area("System prompt", value=_field(block, "verdict_system_prompt", VerdictJudgeSettings),
                      height=200, key=_skey("vj:sys"))

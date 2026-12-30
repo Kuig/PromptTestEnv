@@ -69,14 +69,14 @@ class TestRegisterTools(unittest.TestCase):
     def test_run_project_delegates_with_defaults(self, mock_run):
         mock_run.return_value = "Report/out.html"
         result = self.mcp.tools["prompttest_run_project"]("Projects/Foo")
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop")
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop", None)
         self.assertEqual(result, "Report/out.html")
 
     @patch("prompttestenv.runner.run_project")
     def test_run_project_forwards_retry_errors(self, mock_run):
         mock_run.return_value = "Report/out.html"
-        self.mcp.tools["prompttest_run_project"]("Projects/Foo", retry_errors=True)
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop")
+        self.mcp.tools["prompttest_run_project"]("Projects/Foo", retry_errors=True, verdict=False)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", False)
 
     @patch("prompttestenv.runner.run_project")
     def test_run_project_wraps_exceptions(self, mock_run):
@@ -88,14 +88,14 @@ class TestRegisterTools(unittest.TestCase):
     def test_get_results_delegates(self, mock_render):
         mock_render.return_value = "Report content"
         result = self.mcp.tools["prompttest_get_results"]("Projects/Foo")
-        mock_render.assert_called_once_with("Projects/Foo", "html")
+        mock_render.assert_called_once_with("Projects/Foo", "html", None)
         self.assertEqual(result, "Report content")
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_get_results_passes_the_output_mode_through(self, mock_render):
         mock_render.return_value = "JSON report: /x/y.json"
-        self.mcp.tools["prompttest_get_results"]("Projects/Foo", "json")
-        mock_render.assert_called_once_with("Projects/Foo", "json")
+        self.mcp.tools["prompttest_get_results"]("Projects/Foo", "json", False)
+        mock_render.assert_called_once_with("Projects/Foo", "json", False)
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_get_results_wraps_exceptions(self, mock_render):

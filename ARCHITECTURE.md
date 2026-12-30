@@ -79,7 +79,9 @@ Then `runner.py` computes the efficiency frontiers once (`frontier.py`, from the
 results and the optional `group_clusters.json`), `verdict.py` has a judge LLM
 write the report body with those frontiers, and the overall ranking computed
 beside them, in its payload, and `reporting.py` or
-`json_report.py` renders it with the same frontiers.
+`json_report.py` renders it with the same frontiers. The verdict step is optional:
+with `write_verdict` off the renderers receive no text and the report is made of
+the computed parts alone.
 
 ### Modules
 

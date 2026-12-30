@@ -163,6 +163,7 @@ def register_tools(mcp: "FastMCP") -> None:
         force_restart: bool = False,
         retry_errors: bool = False,
         on_change: str = "stop",
+        verdict: bool | None = None,
     ) -> str:
         """Run a prompt testing benchmark project.
 
@@ -203,6 +204,10 @@ def register_tools(mcp: "FastMCP") -> None:
                 and later runs. Leave it at 'stop' and show the user the list
                 before choosing: 'redo' costs calls, 'keep' mixes results from
                 different settings.
+            verdict: False writes the 'html' or 'json' report with its charts
+                and tables but no verdict, and calls no verdict judge ('md' is
+                the verdict alone, so it refuses). A later call with True buys
+                only the verdict. Unset follows the project's `write_verdict`.
 
         Returns:
             A status string, never the raw report content or a bare path: a
@@ -211,7 +216,9 @@ def register_tools(mcp: "FastMCP") -> None:
         """
         try:
             from prompttestenv.runner import run_project
-            return run_project(project_dir, output_mode, force_restart, retry_errors, on_change)
+            return run_project(
+                project_dir, output_mode, force_restart, retry_errors, on_change, verdict
+            )
         except Exception as exc:
             return f"Error: {exc}"
 
@@ -236,11 +243,13 @@ def register_tools(mcp: "FastMCP") -> None:
             return f"Error: {exc}"
 
     @mcp.tool()
-    def prompttest_get_results(project_dir: str, output_mode: str = "html") -> str:
+    def prompttest_get_results(
+        project_dir: str, output_mode: str = "html", verdict: bool | None = None,
+    ) -> str:
         """Regenerate and return the benchmark report from an existing progress.jsonl.
 
-        Makes no LLM call of any kind when the log already holds a verdict, so
-        re-rendering the same run in another format is free.
+        Makes no LLM call of any kind, so re-rendering the same run in another
+        format is free.
 
         Args:
             project_dir: Path to the project directory.
@@ -259,14 +268,18 @@ def register_tools(mcp: "FastMCP") -> None:
                 'winner_only' — writes no file; returns one line naming the
                     highest average task score. Cheapest: skips the verdict LLM
                     call entirely.
+            verdict: False leaves the verdict out of 'html' or 'json', which
+                also renders a log that has none, an interrupted run included.
+                Unset follows the project's `write_verdict`.
 
         Returns:
             A one-line status string, never the raw report content: a
             confirmation naming the report file (same shape as
-            prompttest_run_project's), or `Error: ...` on failure.
+            prompttest_run_project's), `Error: ...` on failure, or `Partial
+            progress: ...` when a verdict is wanted and the log holds none.
         """
         try:
             from prompttestenv.runner import render_from_progress
-            return render_from_progress(project_dir, output_mode)
+            return render_from_progress(project_dir, output_mode, verdict)
         except Exception as exc:
             return f"Error: {exc}"

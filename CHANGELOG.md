@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verdict alone when `group_verdicts` is on. Changing it costs one call. Both
   judges are shown in the HTML and JSON reports (`schema_version` 1.3).
   Editable in the project editor.
+- Reports without a verdict: `write_verdict: false` in `judge_config.json`, or
+  `--no-verdict` on `run` and `render` (`verdict=False` in the library and in the
+  MCP tools, a menu in the GUI, a checkbox in the project editor). The HTML has
+  its plots and score tables and the JSON a `null` verdict, and no verdict judge
+  is called. `render --no-verdict` also works on `winner_only` and interrupted
+  runs.
 - `--redo-changed` and `--keep-changed` on `run` (`on_change` in the library and
   in `prompttest_run_project`, a menu in the GUI), for stored results whose
   settings changed: redo only those, or declare them still valid.

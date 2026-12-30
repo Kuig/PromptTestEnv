@@ -33,43 +33,11 @@
     },
 
     "verdict": {
-      "type": "object",
-      "description": "The comparative conclusion written by the verdict judge. When the project sets group_verdicts, the judge writes one verdict per test-case group plus a synthesis; otherwise there is a single verdict and `groups` is empty.",
-      "required": ["grouped", "groups", "global_verdict", "text"],
-      "additionalProperties": false,
-      "properties": {
-        "grouped": {
-          "type": "boolean",
-          "description": "True when the verdict is split per group."
-        },
-        "groups": {
-          "type": "array",
-          "description": "Per-group verdicts, empty when `grouped` is false.",
-          "items": {
-            "type": "object",
-            "required": ["group_name", "verdict"],
-            "additionalProperties": false,
-            "properties": {
-              "group_name": {
-                "type": "string",
-                "description": "The `group` field shared by the test cases this verdict covers."
-              },
-              "verdict": {
-                "type": "string",
-                "description": "Markdown body of this group's verdict."
-              }
-            }
-          }
-        },
-        "global_verdict": {
-          "type": "string",
-          "description": "The overall conclusion, as Markdown. When `grouped` is false this is the whole verdict."
-        },
-        "text": {
-          "type": "string",
-          "description": "The verdict exactly as stored on the progress.jsonl `verdict` event: the grouped-verdict JSON when `grouped` is true, otherwise the same text as `global_verdict`. Kept so a consumer can reproduce the log byte for byte."
-        }
-      }
+      "description": "The comparative conclusion written by the verdict judge, null in a report without one (`write_verdict: false` or `--no-verdict`). When the project sets group_verdicts, the judge writes one verdict per test-case group plus a synthesis; otherwise there is a single verdict and `groups` is empty.",
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/verdict"}
+      ]
     },
 
     "configuration": {
@@ -452,6 +420,44 @@
   },
 
   "$defs": {
+    "verdict": {
+      "type": "object",
+      "required": ["grouped", "groups", "global_verdict", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "grouped": {
+          "type": "boolean",
+          "description": "True when the verdict is split per group."
+        },
+        "groups": {
+          "type": "array",
+          "description": "Per-group verdicts, empty when `grouped` is false.",
+          "items": {
+            "type": "object",
+            "required": ["group_name", "verdict"],
+            "additionalProperties": false,
+            "properties": {
+              "group_name": {
+                "type": "string",
+                "description": "The `group` field shared by the test cases this verdict covers."
+              },
+              "verdict": {
+                "type": "string",
+                "description": "Markdown body of this group's verdict."
+              }
+            }
+          }
+        },
+        "global_verdict": {
+          "type": "string",
+          "description": "The overall conclusion, as Markdown. When `grouped` is false this is the whole verdict."
+        },
+        "text": {
+          "type": "string",
+          "description": "The verdict exactly as stored on the progress.jsonl `verdict` event: the grouped-verdict JSON when `grouped` is true, otherwise the same text as `global_verdict`. Kept so a consumer can reproduce the log byte for byte."
+        }
+      }
+    },
     "frontierPanel": {
       "type": "object",
       "required": ["kind", "name", "groups", "x_axis", "front", "threshold", "points", "fronts"],

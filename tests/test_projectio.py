@@ -439,6 +439,13 @@ class TestValidation(unittest.TestCase):
         self.assertEqual([e for e in errors if "evaluation_template" in e], [])
         self.assertTrue(any("candidate_response" in w for w in warnings))
 
+    def test_empty_verdict_prompts_do_not_matter_without_a_verdict(self):
+        draft = self._draft()
+        draft.judge.update(group_verdicts=True, verdict_judge={})
+        self.assertEqual(sum("template is empty" in w for w in pio.validate(draft)[1]), 2)
+        draft.judge["write_verdict"] = False
+        self.assertEqual(sum("template is empty" in w for w in pio.validate(draft)[1]), 0)
+
     def test_verdict_template_braces_are_never_validated(self):
         """verdict_template is no longer str.format()ed — literal braces are legal."""
         draft = self._draft()

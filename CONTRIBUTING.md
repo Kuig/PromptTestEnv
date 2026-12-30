@@ -126,7 +126,7 @@ the pipeline still wants one real run behind it. In increasing order of cost:
   must report "Nothing to change" and leave every byte alone.
 - `prompttestenv render <project>` when you only touched reporting or
   aggregation code and an existing `progress.jsonl` is available. Zero API
-  calls.
+  calls. Add `--no-verdict` when the log holds no verdict.
 - `prompttestenv analyze <project>` when you touched the reasoning analysis.
   Judge calls only, no generation.
 - `prompttestenv run tests/fixtures/QuickTest --output-mode winner_only` for the

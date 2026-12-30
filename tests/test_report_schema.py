@@ -106,7 +106,7 @@ class SchemaWalker:
 
 
 
-def build_payload(project_dir: str, *, grouped: bool, filename: str) -> dict:
+def build_payload(project_dir: str, *, grouped: bool, filename: str, with_verdict: bool = True) -> dict:
     """Render a JSON report exercising every branch of the exporter."""
     candidates = [
         Candidate(
@@ -151,7 +151,7 @@ def build_payload(project_dir: str, *, grouped: bool, filename: str) -> dict:
             row.candidates_perf[name] = perf
         rows.append(row)
 
-    verdict = "Plain verdict text."
+    verdict = "Plain verdict text." if with_verdict else None
     if grouped:
         verdict = json.dumps({
             "is_grouped": True,
@@ -209,6 +209,11 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
 
     def test_grouped_verdict_payload_matches_the_schema(self):
         self._assert_agrees(build_payload(self.project_dir, grouped=True, filename="grouped.json"))
+
+    def test_payload_without_a_verdict_matches_the_schema(self):
+        payload = build_payload(self.project_dir, grouped=False, filename="none.json", with_verdict=False)
+        self.assertIsNone(payload["verdict"])
+        self._assert_agrees(payload)
 
     def test_declared_schema_version_matches_the_exporter(self):
         payload = build_payload(self.project_dir, grouped=False, filename="version.json")

@@ -647,6 +647,19 @@ class TestRunImpact(EditorTestCase):
         self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
 
 
+class TestWriteVerdict(EditorTestCase):
+    def test_unticking_writes_the_key_and_says_the_judge_is_idle(self):
+        path = Path(self.project_dir) / "judge_config.json"
+        at = self._app()
+        at.checkbox(key=self._key(at, "jc:verdict")).set_value(False)
+        at.run()
+        self.assertTrue(any("this judge is not called" in i.value for i in at.info))
+        self._click(at, "💾 Save")
+        at.run()
+        self.assertEqual(list(at.exception), [])
+        self.assertIs(json.loads(path.read_text("utf-8"))["write_verdict"], False)
+
+
 class TestFinalVerdictJudge(EditorTestCase):
     BLOCK = "global_verdict_judge"
 

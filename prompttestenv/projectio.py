@@ -817,9 +817,10 @@ def validate(draft: ProjectDraft) -> tuple[list[str], list[str]]:
             warnings.append(f"test_judge.evaluation_template {warning}")
 
     verdict_judge = _block("verdict_judge")
-    if not (verdict_judge.get("verdict_template") or "").strip():
+    write_verdict = draft.judge.get("write_verdict", True)
+    if write_verdict and not (verdict_judge.get("verdict_template") or "").strip():
         warnings.append("verdict_judge.verdict_template is empty — no verdict will be written.")
-    if draft.judge.get("group_verdicts") and not (
+    if write_verdict and draft.judge.get("group_verdicts") and not (
         verdict_judge.get("global_verdict_template") or ""
     ).strip():
         warnings.append(
