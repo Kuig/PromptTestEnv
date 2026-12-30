@@ -524,6 +524,11 @@ def attachment_paths(value: str | list[str] | None) -> list[str]:
     )
 
 
+def uses_similarity(expression: str) -> bool:
+    """Whether an assert lambda calls the similarity() helper, which embeds text."""
+    return "similarity(" in (expression or "")
+
+
 @dataclass
 class TestCaseResult:
     test_id: str
@@ -535,6 +540,10 @@ class TestCaseResult:
     candidates_perf: dict[str, CandidatePerformance] = field(default_factory=dict)
     judge_type: str = JUDGE_TYPE_LLM
     json_output: bool = False
+
+    def attachments(self) -> list[str]:
+        """The attachments as normalised relative paths, as TestCase.attachments() gives them."""
+        return self.files_used
 
 
 @dataclass

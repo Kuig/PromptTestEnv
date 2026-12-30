@@ -4,7 +4,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -254,7 +254,7 @@ def client_version() -> str | None:
         return None
 
 
-def _warn_on_client_change(stored: str | None) -> None:
+def warn_on_client_change(stored: str | None) -> None:
     """Announce a log written under a different UnifiedAiClient version.
 
     A log from before the version was recorded carries none, and says nothing
@@ -267,6 +267,33 @@ def _warn_on_client_change(stored: str | None) -> None:
             f"{current}: results already logged may not be comparable with new "
             f"ones. Use --force-restart to measure everything under {current}."
         )
+
+
+class ProgressLogError(ValueError):
+    """progress.jsonl cannot be read as a progress log."""
+
+
+def start_log(project_dir: str | Path, force_restart: bool = False) -> None:
+    """Make sure a run has a log to append to.
+
+    An existing log is left alone, whatever it holds: whether its results still
+    match the project is fingerprints.compare's question, not this one's.
+
+    Args:
+        project_dir: Path to the benchmark project directory.
+        force_restart: If True, delete an existing log first.
+    """
+    path = Path(project_dir) / "progress.jsonl"
+    if force_restart:
+        path.unlink(missing_ok=True)
+    # An empty file counts as absent: without its first line, the next event
+    # appended would be read as the meta line.
+    if not path.exists() or path.stat().st_size == 0:
+        append_event(str(project_dir), {
+            "type": "meta",
+            "config_hash": calculate_config_hash(str(project_dir)),
+            "client_version": client_version(),
+        })
 
 
 def append_event(project_dir: str, event: dict) -> None:
@@ -298,6 +325,10 @@ class RunKey(NamedTuple):
 class ProgressState:
     """Read-only snapshot of a project's resume state, built once from progress.jsonl.
 
+    It says what the log holds, never whether that still matches the project:
+    fingerprints.compare answers the second question from ``inputs``,
+    ``verdict_inputs`` and ``accepted``.
+
     ``events`` intentionally stays a list of raw dicts rather than typed event
     dataclasses: it is a direct in-memory mirror of heterogeneous JSONL log
     lines (differently shaped per ``type``), which is exactly the "dynamic/opaque
@@ -324,12 +355,12 @@ class ProgressState:
     next load, so nothing has to be cleared.
     """
 
-    hash_match: bool = True
     completed_gen: set[RunKey] = field(default_factory=set)
     completed_eval: set[RunKey] = field(default_factory=set)
     events: list[dict] = field(default_factory=list)
     verdict: str | None = None
-    last_hash: str | None = None
+    # The fingerprints on the stored verdict's line, None when it has none.
+    verdict_inputs: dict | None = None
     gen_events: dict[RunKey, dict] = field(default_factory=dict)
     eval_events: dict[RunKey, dict] = field(default_factory=dict)
     reasoning_events: dict[RunKey, dict] = field(default_factory=dict)
@@ -341,56 +372,36 @@ class ProgressState:
     # that none of the staleness above applies: a group whose results changed
     # asks a different question, and simply finds no entry.
     group_verdicts: dict[str, str] = field(default_factory=dict)
+    # (component, id, from, to) fingerprint pairs --keep-changed declared equal.
+    accepted: frozenset[tuple[str, str | None, str | None, str]] = frozenset()
+    # The UnifiedAiClient version the log was started with, if it says.
+    client_version: str | None = None
 
     @classmethod
-    def load(
-        cls,
-        project_dir: str | Path,
-        force_restart: bool = False,
-        readonly: bool = False,
-    ) -> ProgressState:
-        """Initialize or read a project's progress.jsonl resume log.
-
-        If force_restart is True, or the stored config hash no longer matches
-        the current config files, the existing progress.jsonl is renamed to
-        progress.jsonl.bak (or, if force_restart, simply removed) instead of
-        being read.
-
-        ``readonly`` suppresses all of that: nothing is renamed, removed or
-        created, and a hash mismatch is reported through ``hash_match`` with
-        the events still loaded. Commands that only consume the log (rendering
-        a report, analysing stored traces) must use it, since they do not
-        depend on the config still matching and must not destroy the log they
-        were asked to read.
+    def load(cls, project_dir: str | Path) -> ProgressState:
+        """Read a project's progress.jsonl resume log. Never writes to it.
 
         Args:
             project_dir: Path to the benchmark project directory.
-            force_restart: If True, discard any existing progress.jsonl.
-            readonly: If True, never write to or rename the log.
 
         Returns:
-            A ProgressState snapshot. Outside readonly mode, a stored config
-            hash that does not match the current one leaves ``hash_match``
-            False and every other field at its default (empty/None), so
-            callers must check ``hash_match`` before trusting the snapshot.
+            A ProgressState snapshot, empty when there is no log yet.
+
+        Raises:
+            ProgressLogError: If the first line is not the log's meta line, so
+                that the file is something else, or damaged at its start.
         """
-        project_dir = str(project_dir)
-        progress_file = os.path.join(project_dir, "progress.jsonl")
-        current_hash = calculate_config_hash(project_dir)
-
-        if force_restart and not readonly and os.path.exists(progress_file):
-            os.remove(progress_file)
-
-        hash_match = True
+        progress_file = Path(project_dir) / "progress.jsonl"
         completed_gen: set[RunKey] = set()
         completed_eval: set[RunKey] = set()
         events: list[dict] = []
         verdict: str | None = None
-        last_hash: str | None = None
+        verdict_inputs: dict | None = None
         gen_events: dict[RunKey, dict] = {}
         eval_events: dict[RunKey, dict] = {}
         reasoning_events: dict[RunKey, dict] = {}
         group_verdicts: dict[str, str] = {}
+        accepted: set[tuple[str, str | None, str | None, str]] = set()
         # Line ordinals of the NEWEST line of each kind, per key. Only ever
         # compared with each other, so the gaps an unparseable line leaves in
         # the numbering are harmless. See the class docstring for what they
@@ -401,83 +412,59 @@ class ProgressState:
         verdict_line: int | None = None
         last_result_line = -1
 
-        if os.path.exists(progress_file):
+        lines: list[str] = []
+        if progress_file.exists():
             with open(progress_file, "r", encoding="utf-8") as f:
                 lines = f.readlines()
+        meta = _read_meta(lines[0], progress_file) if lines else {}
 
-            if lines:
-                try:
-                    meta = json.loads(lines[0])
-                    if meta.get("type") == "meta":
-                        last_hash = meta.get("config_hash")
-                        _warn_on_client_change(meta.get("client_version"))
-                        if last_hash != current_hash:
-                            hash_match = False
-                            if not readonly:
-                                logger.log_warning(
-                                    "Configuration hash mismatch! "
-                                    "Renaming invalid progress file to: progress.jsonl.bak"
-                                )
-                                os.replace(progress_file, progress_file + ".bak")
-                                return cls(hash_match=False, last_hash=last_hash)
-                except json.JSONDecodeError:
-                    if readonly:
-                        return cls(hash_match=False)
-                    logger.log_warning(
-                        "Corrupted progress file detected! Renaming to: progress.jsonl.bak"
+        for position, line in enumerate(lines[1:]):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+                if not isinstance(event, dict) or "type" not in event:
+                    # Valid JSON of the wrong shape. Without this the
+                    # indexing below raised TypeError out of load(),
+                    # and since every command goes through here a
+                    # single odd line made the project unreadable by
+                    # all of them, render included.
+                    continue
+                events.append(event)
+                if event["type"] == "gen":
+                    key = RunKey(event["cand_id"], event["test_id"], event["rep"])
+                    completed_gen.add(key)
+                    gen_events[key] = event
+                    gen_line[key] = position
+                    last_result_line = position
+                elif event["type"] == "eval":
+                    key = RunKey(event["cand_id"], event["test_id"], event["rep"])
+                    completed_eval.add(key)
+                    eval_events[key] = event
+                    eval_line[key] = position
+                    last_result_line = position
+                elif event["type"] == "reasoning":
+                    key = RunKey(event["cand_id"], event["test_id"], event["rep"])
+                    reasoning_events[key] = event
+                    reasoning_line[key] = position
+                elif event["type"] == "verdict":
+                    verdict = event["content"]
+                    verdict_inputs = event.get("inputs")
+                    verdict_line = position
+                elif event["type"] == "group_verdict":
+                    group_verdicts[event["payload_hash"]] = event["content"]
+                elif event["type"] == "accepted":
+                    accepted.update(
+                        (pair["component"], pair["id"], pair["from"], pair["to"])
+                        for pair in event["pairs"]
                     )
-                    os.replace(progress_file, progress_file + ".bak")
-                    return cls(hash_match=False)
-
-                for position, line in enumerate(lines[1:]):
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        event = json.loads(line)
-                        if not isinstance(event, dict) or "type" not in event:
-                            # Valid JSON of the wrong shape. Without this the
-                            # indexing below raised TypeError out of load(),
-                            # and since every command goes through here a
-                            # single odd line made the project unreadable by
-                            # all of them, render included.
-                            continue
-                        events.append(event)
-                        if event["type"] == "gen":
-                            key = RunKey(event["cand_id"], event["test_id"], event["rep"])
-                            completed_gen.add(key)
-                            gen_events[key] = event
-                            gen_line[key] = position
-                            last_result_line = position
-                        elif event["type"] == "eval":
-                            key = RunKey(event["cand_id"], event["test_id"], event["rep"])
-                            completed_eval.add(key)
-                            eval_events[key] = event
-                            eval_line[key] = position
-                            last_result_line = position
-                        elif event["type"] == "reasoning":
-                            key = RunKey(event["cand_id"], event["test_id"], event["rep"])
-                            reasoning_events[key] = event
-                            reasoning_line[key] = position
-                        elif event["type"] == "verdict":
-                            verdict = event["content"]
-                            verdict_line = position
-                        elif event["type"] == "group_verdict":
-                            group_verdicts[event["payload_hash"]] = event["content"]
-                    except (json.JSONDecodeError, TypeError, KeyError):
-                        # Broken lines at the end of file (crash mid-write),
-                        # and events missing a key this reader needs. Skipping
-                        # one line costs at most one repetition, which resume
-                        # then redoes; raising would cost the whole log.
-                        pass
-
-        if not readonly and not os.path.exists(progress_file):
-            with open(progress_file, "w", encoding="utf-8") as f:
-                f.write(json.dumps({
-                    "type": "meta",
-                    "config_hash": current_hash,
-                    "client_version": client_version(),
-                }) + "\n")
+            except (json.JSONDecodeError, TypeError, KeyError):
+                # Broken lines at the end of file (crash mid-write),
+                # and events missing a key this reader needs. Skipping
+                # one line costs at most one repetition, which resume
+                # then redoes; raising would cost the whole log.
+                pass
 
         # A key with a "gen" but no "eval" is not stale, it is simply unjudged,
         # and the evaluation phase already picks it up: staleness is only about
@@ -495,12 +482,11 @@ class ProgressState:
         stale_verdict = verdict_line is not None and last_result_line > verdict_line
 
         return cls(
-            hash_match=hash_match,
             completed_gen=completed_gen,
             completed_eval=completed_eval,
             events=events,
             verdict=verdict,
-            last_hash=last_hash,
+            verdict_inputs=verdict_inputs,
             gen_events=gen_events,
             eval_events=eval_events,
             reasoning_events=reasoning_events,
@@ -508,4 +494,52 @@ class ProgressState:
             stale_reasoning_keys=stale_reasoning_keys,
             stale_verdict=stale_verdict,
             group_verdicts=group_verdicts,
+            accepted=frozenset(accepted),
+            client_version=meta.get("client_version"),
         )
+
+    def restricted_to(self, keys: frozenset[RunKey]) -> ProgressState:
+        """This state without the steps of any other key.
+
+        A candidate, a test or a repetition taken out of the project leaves its
+        steps in the log, where they cost nothing and come back if it does.
+        Nothing may read them meanwhile: they are not part of the benchmark
+        being run, rendered or analysed.
+
+        Args:
+            keys: The keys to keep (see fingerprints.configured_keys).
+
+        Returns:
+            A new ProgressState. ``events`` still mirrors the whole log.
+        """
+        def kept(events: dict[RunKey, dict]) -> dict[RunKey, dict]:
+            return {key: event for key, event in events.items() if key in keys}
+
+        return replace(
+            self,
+            completed_gen=self.completed_gen & keys,
+            completed_eval=self.completed_eval & keys,
+            gen_events=kept(self.gen_events),
+            eval_events=kept(self.eval_events),
+            reasoning_events=kept(self.reasoning_events),
+            stale_eval_keys=self.stale_eval_keys & keys,
+            stale_reasoning_keys=self.stale_reasoning_keys & keys,
+        )
+
+
+def _read_meta(line: str, path: Path) -> dict:
+    """Parse a log's first line, which every log starts with.
+
+    Raises:
+        ProgressLogError: If it is not a meta line.
+    """
+    try:
+        meta = json.loads(line)
+    except json.JSONDecodeError:
+        meta = None
+    if not isinstance(meta, dict) or meta.get("type") != "meta":
+        raise ProgressLogError(
+            f"the first line of {path} is not readable, so its results cannot be trusted. "
+            "Repair the file, or discard it with --force-restart (force_restart=True)."
+        )
+    return meta

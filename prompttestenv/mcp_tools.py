@@ -159,8 +159,13 @@ def register_tools(mcp: "FastMCP") -> None:
         output_mode: str = "html",
         force_restart: bool = False,
         retry_errors: bool = False,
+        on_change: str = "stop",
     ) -> str:
         """Run a prompt testing benchmark project.
+
+        Resumable: results already in the project's progress.jsonl are reused,
+        and only what is missing (a new candidate, test or repetition, or an
+        interrupted run's remainder) is bought.
 
         Args:
             project_dir: Path to the project directory.
@@ -187,15 +192,23 @@ def register_tools(mcp: "FastMCP") -> None:
                 that finished with some cells failed, instead of paying for
                 every response again with force_restart. A deliberate -1 from
                 an assert lambda is never retried.
+            on_change: What to do when settings behind stored results have
+                changed (a candidate's temperature, a test's criteria, a judge):
+                'stop' runs nothing and returns the list of what changed, with
+                how many responses and scores each change touches; 'redo'
+                redoes only those; 'keep' declares them still valid, for this
+                and later runs. Leave it at 'stop' and show the user the list
+                before choosing: 'redo' costs calls, 'keep' mixes results from
+                different settings.
 
         Returns:
-            A one-line status string, never the raw report content or a bare
-            path: a confirmation naming the report file (e.g. `Full process
-            complete. HTML Report: <path>`), or `Error: ...` on failure.
+            A status string, never the raw report content or a bare path: a
+            confirmation naming the report file (e.g. `Full process complete.
+            HTML Report: <path>`), or `Error: ...` on failure.
         """
         try:
             from prompttestenv.runner import run_project
-            return run_project(project_dir, output_mode, force_restart, retry_errors)
+            return run_project(project_dir, output_mode, force_restart, retry_errors, on_change)
         except Exception as exc:
             return f"Error: {exc}"
 

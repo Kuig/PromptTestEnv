@@ -91,36 +91,27 @@ missing file is treated the same as that explicit choice.
 
 ### Resume Policy
 
-Each run writes an append-only `progress.jsonl` inside the project directory. On
-the next `run`, PromptTestEnv computes an MD5 hash of `candidates.json`,
-`judge_config.json`, `test_cases.json` and `global_criteria.json`, and compares
-it against the hash stored in the first line of `progress.jsonl`:
+Each run writes an append-only `progress.jsonl` inside the project directory,
+and every stored response, score and verdict carries a fingerprint of the
+settings it depends on. The next `run` compares them with the project, step by
+step (`candidate x test x repetition`):
 
-- **Hash matches**: already-completed generation/evaluation steps (keyed by
-  `candidate x test x repetition`) are skipped and restored from the log, and
-  `--retry-errors` redoes just the ones that failed (see [HOWTO](HOWTO.md)).
-- **Hash mismatch**: the existing `progress.jsonl` is renamed to
-  `progress.jsonl.bak` and the run refuses to resume silently. Pass
-  `--force-restart` to discard it, or restore the original config files.
+- **Unchanged**: restored from the log. `--retry-errors` redoes just the steps
+  that failed (see [HOWTO](HOWTO.md#6-rerunning-a-project)).
+- **New** (a candidate, a test or a repetition you added): run without asking.
+- **Changed** (a temperature, a prompt, a criterion, a judge): nothing runs. The
+  command lists what changed and how many responses and scores it touches, and
+  you choose `--redo-changed`, `--keep-changed` or `--force-restart`.
+- **Verdict**: written again, without asking, whenever its judge, its prompts or
+  the results it covers have changed.
 
-Two deliberate exclusions:
+Reformatting a file, delays, the timeout, `group`, `role` and the reasoning
+analysis settings touch no stored response or score. The **contents** of
+`system_prompts/` and `test_files/` are not fingerprinted either, only their
+names: after editing one, use `--force-restart` or give the file a new name.
 
-- `judge_config.json` is hashed **without** its `reasoning_analysis` scope and
-  `reasoning_judge` block, and the rest of the file is canonicalised before
-  hashing (so reformatting it alone is not a change). Reasoning analysis is a
-  post-hoc pass over traces already stored in the log, so retuning it must not
-  force you to re-buy every candidate response. Run `prompttestenv analyze` to
-  redo just that pass.
-- `config.json` is not hashed at all: it is global, so including it would
-  invalidate every project's progress on any edit to the reasoning schema.
-  Instead each reasoning record stores a short stamp of the schema that produced
-  it, which is what lets a report notice it is mixing analyses from different
-  schema versions.
-
-`analyze`, `render` and `show` open the log **read-only**: they consume stored
-results and do not depend on the config still matching, so they never rename or
-create `progress.jsonl`. `edit` never touches it either: when a change would
-invalidate it, the edit is refused rather than the log discarded.
+`render` and `show` never write to the log, and `analyze` only adds its own
+records to it: they use the stored results as they are, whatever has changed.
 
 ---
 
@@ -133,6 +124,7 @@ prompttestenv init Projects/MyBenchmark                        # scaffold a new 
 prompttestenv run Projects/MyBenchmark --output-mode html      # run the benchmark
 prompttestenv run Projects/MyBenchmark --force-restart         # re-run, ignoring progress
 prompttestenv run Projects/MyBenchmark --retry-errors          # redo only the failed steps
+prompttestenv run Projects/MyBenchmark --redo-changed          # redo only what an edit outdated
 prompttestenv analyze Projects/MyBenchmark                     # reasoning traces only
 prompttestenv analyze Projects/MyBenchmark --force-reanalyze   # redo existing analyses
 prompttestenv render Projects/MyBenchmark --output-mode json   # re-render, no LLM call
@@ -200,7 +192,7 @@ Public surface exposed by `from prompttestenv import ...`:
 | Name | Kind | Signature | Description |
 |---|---|---|---|
 | `init_project` | function | `init_project(project_dir: str) -> None` | Scaffold a new benchmark project directory with default config files. |
-| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False) -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. |
+| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop") -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). |
 | `analyze_project` | function | `analyze_project(project_dir: str, force_reanalyze: bool = False) -> str` | Run only the reasoning-analysis phase over the traces already in `progress.jsonl`. No generation and no judging calls. |
 | `render_from_progress` | function | `render_from_progress(project_dir: str, output_mode: str = "html") -> str` | Regenerate the report from an existing `progress.jsonl`, in any output mode, with no LLM calls. Returns a progress summary instead when the log holds no verdict. |
 | `read_project` | function | `read_project(project_dir: str) -> dict` | The project's whole configuration as plain data, plus its validation findings and whether an existing `progress.jsonl` still matches it. |

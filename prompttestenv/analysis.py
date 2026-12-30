@@ -2,9 +2,9 @@
 
 This phase reads the traces already stored in ``progress.jsonl`` by the
 generation phase, so it makes no generation and no judging calls of its own and
-can be re-run as often as the schema is retuned. ``calculate_config_hash``
-deliberately ignores the reasoning settings for the same reason: iterating on
-how traces are measured must not cost a re-run of every candidate.
+can be re-run as often as the schema is retuned. No fingerprint covers the
+reasoning settings (see fingerprints.py) for the same reason: iterating on how
+traces are measured must not cost a re-run of every candidate.
 
 Results are appended as their own ``"reasoning"`` events rather than nested
 inside the ``"eval"`` records, which is what makes them independently resumable.

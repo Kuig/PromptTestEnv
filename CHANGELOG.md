@@ -41,9 +41,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group_aggregate` and `ranking` in the JSON report (`schema_version` 1.2).
 - Group verdicts are saved to `progress.jsonl` as they are written, so a run
   whose verdict failed halfway buys only the missing ones.
+- `--redo-changed` and `--keep-changed` on `run` (`on_change` in the library and
+  in `prompttest_run_project`, a menu in the GUI), for stored results whose
+  settings changed: redo only those, or declare them still valid.
 
 ### Changed
 
+- Resuming is decided step by step instead of by one hash of the whole project.
+  Every stored response, score and verdict records what it depends on, so:
+  - a new candidate, test or repetition runs without touching the rest;
+  - an edit outdates only the steps that depend on it. `run` stops, lists them
+    and asks what to do;
+  - a new verdict judge or prompt costs only the verdict calls;
+  - delays, the timeout, `group`, `role` and formatting outdate nothing.
+- `run` no longer renames `progress.jsonl` to `progress.jsonl.bak`. A log whose
+  first line is unreadable is reported and left as it is.
+- `run`, `render` and `analyze` ignore the stored results of candidates, tests
+  and repetitions the project no longer has, without deleting them.
+- Logs written by earlier versions do not record what their results depend on.
+  The first `run` lists them all: use `--keep-changed` if the project has not
+  been edited since. `render` and `analyze` are unaffected.
 - New default verdict prompts in `judge_config.json`, also used by
   `Examples/ModelsBenchmark`. They ask for the conclusion, tiers and what the
   numbers do not show, instead of a description of every candidate and tables

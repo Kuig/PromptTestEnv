@@ -5,6 +5,7 @@ Usage examples:
     prompttestenv run Projects/MyBenchmark --output-mode html
     prompttestenv run Projects/MyBenchmark --force-restart
     prompttestenv run Projects/MyBenchmark --retry-errors
+    prompttestenv run Projects/MyBenchmark --redo-changed
     prompttestenv analyze Projects/MyBenchmark
     prompttestenv render Projects/MyBenchmark --output-mode json
     prompttestenv show Projects/MyBenchmark
@@ -35,6 +36,7 @@ from pathlib import Path
 from unified_ai_client import silence_sdks
 
 from prompttestenv.api import configure_ai_logging
+from prompttestenv.fingerprints import ON_CHANGE_KEEP, ON_CHANGE_REDO, ON_CHANGE_STOP
 from prompttestenv.models import OUTPUT_MODES
 
 
@@ -51,8 +53,13 @@ def cmd_run(args: argparse.Namespace) -> None:
     """Handle the ``run`` subcommand."""
     from prompttestenv.runner import run_project
     import prompttestenv.logger as logger
+    if args.force_restart and args.retry_errors:
+        # Not an argparse group, since --retry-errors does combine with the two
+        # options --force-restart excludes.
+        args.usage_error("--force-restart discards the log that --retry-errors repairs: use one of them")
     result = run_project(
-        args.project_dir, args.output_mode, args.force_restart, args.retry_errors
+        args.project_dir, args.output_mode, args.force_restart, args.retry_errors,
+        args.on_change,
     )
     logger.log_info(result)
 
@@ -192,21 +199,31 @@ def build_parser() -> argparse.ArgumentParser:
         default="html",
         help="Report format (default: html).",
     )
-    # Mutually exclusive: --force-restart discards the log the other one exists
-    # to repair, so asking for both is always a mistake worth reporting.
-    p_run_resume = p_run.add_mutually_exclusive_group()
-    p_run_resume.add_argument(
-        "--force-restart",
-        action="store_true",
-        help="Ignore previous progress.jsonl and restart from scratch.",
-    )
-    p_run_resume.add_argument(
+    p_run.add_argument(
         "--retry-errors",
         action="store_true",
         help="Resume as usual, but also redo the steps whose stored result is a "
              "timeout or judge-failure placeholder.",
     )
-    p_run.set_defaults(func=cmd_run)
+    # What to do with stored results the project no longer matches. Without one
+    # of these the run stops and lists them.
+    p_run_changed = p_run.add_mutually_exclusive_group()
+    p_run_changed.add_argument(
+        "--force-restart",
+        action="store_true",
+        help="Ignore previous progress.jsonl and restart from scratch.",
+    )
+    p_run_changed.add_argument(
+        "--redo-changed",
+        dest="on_change", action="store_const", const=ON_CHANGE_REDO,
+        help="Redo only the stored responses and scores whose settings changed.",
+    )
+    p_run_changed.add_argument(
+        "--keep-changed",
+        dest="on_change", action="store_const", const=ON_CHANGE_KEEP,
+        help="Keep those responses and scores as valid, now and in later runs.",
+    )
+    p_run.set_defaults(func=cmd_run, on_change=ON_CHANGE_STOP, usage_error=p_run.error)
 
     p_analyze = subparsers.add_parser(
         "analyze",

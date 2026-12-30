@@ -25,7 +25,7 @@ This file defines the LLM configurations (the "candidates") you want to compare 
 - `disable_safety` *(boolean, optional)*: Disables safety filters if supported by the provider (default: `False`).
 - `thinking` *(boolean | string, optional)*: Controls the "Thinking" or reasoning mode. Can be `true`, `false`, or `"default"`.
 - `system_prompt_file` *(string, optional)*: A relative path to a text file inside the `system_prompts/` folder. This allows you to assign different personas to different candidates.
-- `role` *(string, optional)*: a free-text label that groups candidates in the [efficiency frontiers](#f-efficiency-frontiers-group_clustersjson), `"candidate"` when absent. Each role gets a frontier of its own, computed among its own candidates only, with its own marker shape and its own table; nothing else in the run reads it, so a candidate is generated, judged and reported the same whatever its role. Typical use: one known model marked `"baseline"` (re-run in several projects, so their results can be compared through it) and the rest left at the default; the baseline then sits on a one-point frontier of its own beside the others'. A project with a single role shows no roles at all. The key is part of the resume hash like every other one in this file, so setting a role in a project that already has a `progress.jsonl` invalidates that run.
+- `role` *(string, optional)*: a free-text label that groups candidates in the [efficiency frontiers](#f-efficiency-frontiers-group_clustersjson), `"candidate"` when absent. Each role gets a frontier of its own, computed among its own candidates only, with its own marker shape and its own table; nothing else in the run reads it, so a candidate is generated, judged and reported the same whatever its role. Typical use: one known model marked `"baseline"` (re-run in several projects, so their results can be compared through it) and the rest left at the default; the baseline then sits on a one-point frontier of its own beside the others'. A project with a single role shows no roles at all. Setting or changing a role costs nothing in a project that has already run: `prompttestenv render` redraws the frontiers.
 
 ### B. `test_cases.json`
 This file contains the actual prompts (the tasks) that the candidates will execute. It is a JSON array of objects.
@@ -189,7 +189,7 @@ Because it reads traces that generation already stored, this phase is **re-runna
 prompttestenv analyze Projects/MyBenchmark --force-reanalyze
 ```
 
-Retuning the schema costs only these calls, never a re-run of the candidates: the reasoning settings are deliberately excluded from the resume hash.
+Retuning the schema costs only these calls, never a re-run of the candidates: no stored response or score depends on the reasoning settings.
 
 #### Reading the report
 
@@ -214,7 +214,7 @@ Beside the plots, the HTML report shows the scores themselves, computed rather t
 
 Candidates are grouped by their `role` (see [`candidates.json`](#a-candidatesjson)): each role gets its own frontier, drawn with its own marker shape (circle, square, triangle, diamond, in the order the roles first appear in `candidates.json`) and its own dashed line, and its own table under the plot and section in a group's verdict payload. A point is only ever compared with the points of its own role. With a single role, which is every project that does not set one, all of this collapses to one frontier and no role is mentioned anywhere.
 
-`group_clusters.json` is **optional**, sits in the project directory beside the other config files, and is **not part of the resume hash**: it only decides how the results are read, never what was measured, so editing it never invalidates a run and `prompttestenv render` redraws everything at no cost. Without it, the group and "All tests" panels are still drawn, with the built-in settings. Write it by hand, in the **Group clusters** tab of `prompttestenv editor`, or through a patch ([section 5](#5-editing-a-project-without-a-file-editor)).
+`group_clusters.json` is **optional**, sits in the project directory beside the other config files, and only decides how the results are read, never what was measured, so editing it never outdates a stored result and `prompttestenv render` redraws everything at no cost. Without it, the group and "All tests" panels are still drawn, with the built-in settings. Write it by hand, in the **Group clusters** tab of `prompttestenv editor`, or through a patch ([section 5](#5-editing-a-project-without-a-file-editor)).
 
 ```json
 {
@@ -443,14 +443,58 @@ and test cases you do not want in the same patch that adds yours.
 
 ## 6. Rerunning a Project
 
-Three ways to run a project that already has a `progress.jsonl`, from cheapest
-to most expensive:
+The ways to run a project that already has a `progress.jsonl`, from cheapest to
+most expensive:
 
 | Command | What it repeats |
 |---|---|
-| `prompttestenv run <dir>` | Only the steps missing from the log. |
-| `prompttestenv run <dir> --retry-errors` | The missing steps, plus the ones that failed. |
+| `prompttestenv run <dir>` | Only the steps missing from the log. Stops if settings behind stored results changed. |
+| `prompttestenv run <dir> --keep-changed` | The same, declaring those results still valid. |
+| `prompttestenv run <dir> --retry-errors` | The missing steps, plus the ones that failed. Combines with the two about changes. |
+| `prompttestenv run <dir> --redo-changed` | The missing steps, plus the ones whose settings changed. |
 | `prompttestenv run <dir> --force-restart` | Everything. The log is deleted first. |
+
+### After an edit
+
+What you add is run without asking. What you change stops the run before any
+call, with a list like this one:
+
+```text
+Error: the project is not the one the stored results come from.
+Changed since the stored results:
+  candidate 'Baseline': 15 responses, 15 scores
+  criteria of test 't3': 10 scores
+  in all: 15 responses, 20 scores
+New: candidate 'Challenger' (15 responses)
+
+Nothing was run. Choose one:
+  --redo-changed (on_change="redo"): redo only those steps
+  --keep-changed (on_change="keep"): keep them as valid
+  --force-restart (force_restart=True): start over
+```
+
+What each stored step depends on:
+
+| Stored step | Settings that outdate it |
+|---|---|
+| Response | The candidate's `provider`, `model`, `temperature`, `disable_safety`, `thinking` and `system_prompt_file`; the test's `prompt`, `file` and `json_output`. |
+| Score | Its response; the test's `criteria` and `judge_type`; the global mode and the criterion that mode uses; `test_judge` and `pass_media_to_judge` when an LLM judges that test; `similarity_judge` when scoring it compares embeddings. |
+| Verdict | Any new or redone result; the `verdict_judge` settings and prompts; which candidates, tests, groups and repetitions the project has. |
+
+- **`--keep-changed`** is for an edit that does not alter what was measured, such
+  as a provider renaming a model. The decision is written to the log, so later
+  runs do not ask again, but a further change to the same setting does.
+- **Nothing is lost by removing.** A candidate, a test or a repetition you take
+  out is ignored, not deleted: put it back and its results are used again. Only
+  the verdict is written anew.
+- **Only file names count for `system_prompts/` and `test_files/`.** Editing the
+  text of a prompt a finished run has used is not noticed. Save the new version
+  under a new name and point the candidate at it.
+- **A log from version 0.3 or earlier** does not say what its results depend on,
+  so the first `run` stops and lists all of them. If you have not edited the
+  project since, `--keep-changed` adopts them. `render` works either way.
+
+### After a failure
 
 `--retry-errors` exists for the run that finished but left some cells broken: a
 model that timed out, a judge that returned a transient error. Without it the

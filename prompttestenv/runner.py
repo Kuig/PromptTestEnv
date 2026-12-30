@@ -2,19 +2,27 @@ from __future__ import annotations
 
 import os
 import datetime
+from dataclasses import replace
 
 import prompttestenv.logger as logger
 from prompttestenv.analysis import attach_best, attach_reasoning, keys_to_analyze, run_analysis_phase
 from prompttestenv.api import teardown
 from prompttestenv.catalog import offline_findings
 from prompttestenv.evaluator import run_evaluation_phase
+from prompttestenv.fingerprints import (
+    ON_CHANGE_KEEP, ON_CHANGE_MODES, ON_CHANGE_REDO, ON_CHANGE_STOP, ChangeSet, compare,
+    configured_keys, verdict_inputs,
+)
 from prompttestenv.frontier import FrontierPanels, GroupClusters, build_panels
 from prompttestenv.verdict import generate_verdict, evaluate_best_candidate_fast
 from prompttestenv.generation import run_generation_phase
 from prompttestenv.reporting import generate_html_report
 from prompttestenv.json_report import generate_json_report
 from prompttestenv.models import TestCaseResult, CandidatePerformance, Candidate, TestCase, JudgeConfig, GlobalCriteria, OUTPUT_MODES, apply_eval_event, apply_gen_event, is_incomplete_verdict, parse_grouped_verdict
-from prompttestenv.progress import ProgressState, append_event, failed_eval_keys, failed_gen_keys
+from prompttestenv.progress import (
+    ProgressLogError, ProgressState, append_event, failed_eval_keys, failed_gen_keys, start_log,
+    warn_on_client_change,
+)
 import prompttestenv.projectio as pio
 
 
@@ -156,7 +164,13 @@ def _generate_output(
                 "Error: the verdict could not be completed. The run is intact, so fix the "
                 "cause and run the project again: only the missing verdict calls are made."
             )
-        append_event(project_dir, {"type": "verdict", "content": verdict})
+        append_event(project_dir, {
+            "type": "verdict",
+            "content": verdict,
+            "inputs": verdict_inputs(
+                candidates, {row.test_id: row.group for row in results}, judge_config
+            ),
+        })
 
     now_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     base_filename = f"{now_str}_{len(candidates)}C_{len(results)}T"
@@ -224,6 +238,25 @@ def _invalid_output_mode(output_mode: str) -> str | None:
     )
 
 
+def _invalid_on_change(on_change: str) -> str | None:
+    """The error string for an unknown on_change, or None when it is valid."""
+    if on_change in ON_CHANGE_MODES:
+        return None
+    return f"Error: unknown on_change {on_change!r}. Valid: {', '.join(ON_CHANGE_MODES)}."
+
+
+def _changed_since_stored(changes: ChangeSet) -> str:
+    """What run_project returns instead of running over results that no longer match."""
+    return (
+        "Error: the project is not the one the stored results come from.\n"
+        f"{changes.describe()}\n\n"
+        "Nothing was run. Choose one:\n"
+        "  --redo-changed (on_change=\"redo\"): redo only those steps\n"
+        "  --keep-changed (on_change=\"keep\"): keep them as valid\n"
+        "  --force-restart (force_restart=True): start over"
+    )
+
+
 # Wider than the two the loaders document (FileNotFoundError only), because a
 # malformed JSON shape can raise ValueError/TypeError/AttributeError/KeyError
 # out of any of the three regardless of which entry point called them - they
@@ -283,8 +316,13 @@ def run_project(
     output_mode: str = "html",
     force_restart: bool = False,
     retry_errors: bool = False,
+    on_change: str = ON_CHANGE_STOP,
 ) -> str:
     """Execute the benchmark on an existing project directory.
+
+    Results already in progress.jsonl are reused. Whatever the project asks
+    for beyond them (a new candidate, test or repetition) is simply run;
+    `on_change` decides about stored results the project no longer matches.
 
     Args:
         project_dir: Path to the project directory (must contain config files).
@@ -297,6 +335,12 @@ def run_project(
             a normal resume. Everything else in the log is left alone, so a
             deliberate -1 from an assert lambda and the permanent 'N/A' of
             global mode 'none' are never retried.
+        on_change: What to do when a stored response or score was produced
+            from settings that have changed since. 'stop' runs nothing and
+            returns the list of what changed; 'redo' redoes exactly those
+            steps; 'keep' records in the log that they are still valid, so
+            later runs do not ask again. A verdict that no longer matches is
+            written again either way, unless 'keep' covers it.
 
     Returns:
         A one-line status string, never a bare path: `Error: ...` (or
@@ -305,7 +349,7 @@ def run_project(
         gui/common.report_path to recover the path from it.
     """
     # An argument error, so it precedes every check about state.
-    invalid = _invalid_output_mode(output_mode)
+    invalid = _invalid_output_mode(output_mode) or _invalid_on_change(on_change)
     if invalid:
         return invalid
 
@@ -340,7 +384,7 @@ def run_project(
         return loaded
     candidates, judge_config, test_cases = loaded
 
-    # Before ProgressState.load, so a typo'd path does not even create an empty
+    # Before start_log, so a typo'd path does not even create an empty
     # progress.jsonl, and before any LLM call is made. analyze_project and
     # render_from_progress deliberately skip this: they only consume results
     # already stored, and must keep working if an attachment moved since.
@@ -372,13 +416,31 @@ def run_project(
     )
 
     results = _initialize_test_results(test_cases, project_dir)
-    progress_state = ProgressState.load(project_dir, force_restart)
+    configured = configured_keys(
+        [c.name for c in candidates], [t.id for t in test_cases], judge_config.repetitions
+    )
+    start_log(project_dir, force_restart)
+    try:
+        progress_state = ProgressState.load(project_dir).restricted_to(configured)
+    except ProgressLogError as exc:
+        return f"Error: {exc}"
+    warn_on_client_change(progress_state.client_version)
 
-    if not progress_state.hash_match:
-        return (
-            "ERROR: Project configuration has changed since last execution. "
-            "Use --force-restart to discard past progress and restart."
-        )
+    changes = compare(progress_state, candidates, test_cases, judge_config)
+    if changes.changes and on_change == ON_CHANGE_STOP:
+        return _changed_since_stored(changes)
+    if on_change == ON_CHANGE_KEEP:
+        acceptance = changes.acceptance_event()
+        if acceptance:
+            append_event(project_dir, acceptance)
+            logger.log_info(
+                "Kept as valid. "
+                f"{changes.describe() if changes.changes else changes.describe_verdict()}"
+            )
+            progress_state = replace(progress_state, accepted=progress_state.accepted | {
+                (p["component"], p["id"], p["from"], p["to"]) for p in acceptance["pairs"]
+            })
+            changes = compare(progress_state, candidates, test_cases, judge_config)
 
     # A regenerated response invalidates the score computed on the placeholder
     # it replaces, so redo_gen cascades into redo_eval. Both stay empty on a
@@ -396,6 +458,11 @@ def run_project(
             )
         else:
             logger.log_info("Nothing to retry: no failed step found in the log.")
+
+    if on_change == ON_CHANGE_REDO and changes.changes:
+        logger.log_info(f"Redoing what changed.\n{changes.describe()}")
+        redo_gen |= changes.outdated_responses
+        redo_eval |= changes.outdated_scores | redo_gen
 
     # Stale steps are repaired on EVERY run, not just under retry_errors, and
     # the difference is deliberate: a failed step is a result you may choose to
@@ -425,19 +492,7 @@ def run_project(
         # Re-read the log: the snapshot taken before the phases predates every
         # event they just appended, and the analysis phase reads its input
         # (the stored traces) from exactly those events.
-        #
-        # readonly, like analyze and render, and for a reason of its own: this
-        # is a pure read, but a plain load renames the log to .bak on a hash
-        # mismatch. A config saved from the editor while a benchmark runs - two
-        # Streamlit apps meant to run side by side make that ordinary - would
-        # therefore destroy the events phases 1 and 2 just wrote, and
-        # append_event would then recreate the file with no meta line.
-        #
-        # A mismatch here still yields hash_match=False, but with the events
-        # loaded, which is what this call needs. run_project does not recheck
-        # hash_match after this line and must not start to: these events are
-        # the ones this very run just appended.
-        progress_state = ProgressState.load(project_dir, readonly=True)
+        progress_state = ProgressState.load(project_dir).restricted_to(configured)
 
         # Reasoning analysis reads the traces the generation phase already
         # stored, so it is a separate resumable pass rather than a step nested
@@ -467,12 +522,16 @@ def run_project(
     # exactly how this bug got here.
     results_moved = progress_state.stale_verdict or bool(redo_gen or redo_eval)
     incomplete = progress_state.verdict is not None and is_incomplete_verdict(progress_state.verdict)
+    outdated = changes.verdict_components
     known_group_verdicts = None
-    if incomplete and output_mode != "winner_only":
-        logger.log_warning("The stored verdict has an empty part. Writing it again.")
-        if not results_moved:
-            # The results are the ones those groups were written about, so only
-            # what is empty has to be bought. Logs written since carry
+    if (incomplete or outdated) and output_mode != "winner_only":
+        if incomplete:
+            logger.log_warning("The stored verdict has an empty part. Writing it again.")
+        else:
+            logger.log_info(f"{changes.describe_verdict()} Writing it again.")
+        if not results_moved and outdated <= {"final"}:
+            # The results and the judge are the ones those groups were written
+            # about, so only the rest has to be bought. Logs written since carry
             # group_verdict events, which make the same call by request hash.
             grouped = parse_grouped_verdict(progress_state.verdict) or {}
             known_group_verdicts = {
@@ -481,7 +540,7 @@ def run_project(
     return _generate_output(
         output_mode, candidates, results, project_dir, judge_config, global_criteria,
         progress_state,
-        verdict_is_stale=results_moved or incomplete,
+        verdict_is_stale=results_moved or incomplete or bool(outdated),
         known_group_verdicts=known_group_verdicts,
     )
 
@@ -496,7 +555,7 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
 
     Makes no generation and no judging calls: it reads the traces the run
     already stored. This is what makes retuning the reasoning schema cheap, and
-    why the reasoning settings are excluded from the config hash.
+    why no fingerprint covers the reasoning settings.
 
     Args:
         project_dir: Path to the benchmark project directory.
@@ -518,11 +577,10 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
         )
 
     judge_config.global_criteria = GlobalCriteria.load(project_dir)
-    # Read-only: analysis consumes stored traces and does not care whether the
-    # config still matches, so it must never rename the log out from under itself.
-    progress_state = ProgressState.load(project_dir, readonly=True)
-    if not progress_state.gen_events:
-        return f"No generated responses found in {project_dir}. Run the benchmark first."
+    try:
+        progress_state = ProgressState.load(project_dir)
+    except ProgressLogError as exc:
+        return f"Error: {exc}"
 
     # Candidates are only read for their system prompts, so a project whose
     # candidates.json is gone can still have its stored traces analyzed.
@@ -531,6 +589,15 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
     except (OSError, *_LOADER_EXCEPTIONS) as exc:
         logger.log_warning(f"Candidates not readable, so the judge will not see their system prompts: {exc}")
         candidates = []
+
+    # Traces of what is no longer configured are not worth a judge call.
+    progress_state = progress_state.restricted_to(configured_keys(
+        [c.name for c in candidates] or {name for name, _, _ in progress_state.gen_events},
+        [t.id for t in test_cases], judge_config.repetitions,
+    ))
+    if not progress_state.gen_events:
+        return f"No generated responses found in {project_dir}. Run the benchmark first."
+    warn_on_client_change(progress_state.client_version)
 
     results = _initialize_test_results(test_cases, project_dir)
     try:
@@ -575,18 +642,32 @@ def render_from_progress(project_dir: str, output_mode: str = "html") -> str:
         return loaded
     candidates, judge_config, test_cases = loaded
 
-    progress_state = ProgressState.load(project_dir, readonly=True)
+    try:
+        progress_state = ProgressState.load(project_dir)
+    except ProgressLogError as exc:
+        return f"Error: {exc}"
     if not progress_state.events:
         return f"No progress found in {project_dir}"
-
-    if not progress_state.hash_match:
-        logger.log_warning(
-            "Current configuration does not match the progress. "
-            "Best-effort render will be performed."
-        )
+    warn_on_client_change(progress_state.client_version)
 
     global_criteria = GlobalCriteria.load(project_dir)
     judge_config.global_criteria = global_criteria
+    progress_state = progress_state.restricted_to(configured_keys(
+        [c.name for c in candidates], [t.id for t in test_cases], judge_config.repetitions
+    ))
+    # Warn only: what is stored is rendered as it is, under today's settings.
+    changes = compare(progress_state, candidates, test_cases, judge_config)
+    if changes.changes:
+        logger.log_warning(
+            "The project is not the one the stored results come from. "
+            f"They are rendered as they are.\n{changes.describe()}"
+        )
+    if changes.verdict_components:
+        logger.log_warning(
+            f"{changes.describe_verdict()} It is rendered as it is. "
+            "Run the project again to have it written anew."
+        )
+
     results = _initialize_test_results(test_cases, project_dir)
 
     results_by_id = {r.test_id: r for r in results}

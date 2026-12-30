@@ -11,6 +11,7 @@ from prompttestenv.progress import (
     GEN_TIMEOUT_TEXT,
     HASHED_FILENAMES,
     JUDGE_TIMEOUT_TEXT,
+    ProgressLogError,
     ProgressState,
     RunKey,
     append_event,
@@ -23,6 +24,8 @@ from prompttestenv.progress import (
     is_failed_eval,
     is_failed_gen,
     read_stored_hash,
+    start_log,
+    warn_on_client_change,
 )
 from testutils import LoggerResetTestCase
 
@@ -321,42 +324,75 @@ class TestProgressStateLoad(LoggerResetTestCase):
     def setUp(self):
         self.project_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
         self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
-        # ProgressState.load hashes candidates/judge_config/test_cases/global_criteria.json,
-        # so give it something deterministic to hash even though it doesn't validate content.
-        for name in ("candidates.json", "judge_config.json", "test_cases.json", "global_criteria.json"):
-            (Path(self.project_dir) / name).write_text("{}", encoding="utf-8")
+        self.log = Path(self.project_dir) / "progress.jsonl"
 
-    def test_no_existing_file_creates_one_with_meta_line(self):
+    def test_loading_never_creates_the_log(self):
         state = ProgressState.load(self.project_dir)
-        self.assertTrue(state.hash_match)
         self.assertEqual(state.events, [])
-        progress_file = Path(self.project_dir) / "progress.jsonl"
-        self.assertTrue(progress_file.exists())
-        meta = json.loads(progress_file.read_text(encoding="utf-8").splitlines()[0])
+        self.assertFalse(self.log.exists())
+
+    def test_start_log_writes_the_meta_line_once(self):
+        start_log(self.project_dir)
+        meta = json.loads(self.log.read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(meta["type"], "meta")
         self.assertEqual(meta["client_version"], client_version())
+        before = self.log.read_bytes()
+        start_log(self.project_dir)
+        self.assertEqual(self.log.read_bytes(), before)
+        self.assertEqual(ProgressState.load(self.project_dir).client_version, client_version())
 
-    def _write_meta(self, **extra) -> None:
-        meta = {"type": "meta", "config_hash": calculate_config_hash(self.project_dir), **extra}
-        (Path(self.project_dir) / "progress.jsonl").write_text(
-            json.dumps(meta) + "\n", encoding="utf-8",
-        )
+    def test_start_log_treats_an_empty_file_as_absent(self):
+        """Without its meta line, the first event appended would be lost."""
+        self.log.touch()
+        start_log(self.project_dir)
+        self.assertEqual(ProgressState.load(self.project_dir).events, [])
+        self.assertIn('"meta"', self.log.read_text(encoding="utf-8"))
 
-    def test_resuming_under_another_client_version_warns_and_still_resumes(self):
-        self._write_meta(client_version="0.0.1")
+    def test_another_client_version_is_announced(self):
         with patch("prompttestenv.logger.log_warning") as mock_warn:
-            state = ProgressState.load(self.project_dir)
-        self.assertTrue(state.hash_match)
+            warn_on_client_change("0.0.1")
         mock_warn.assert_called_once()
         self.assertIn("0.0.1", mock_warn.call_args.args[0])
 
     def test_same_or_unrecorded_client_version_is_silent(self):
-        for extra in ({"client_version": client_version()}, {}):
-            with self.subTest(extra=extra):
-                self._write_meta(**extra)
-                with patch("prompttestenv.logger.log_warning") as mock_warn:
-                    ProgressState.load(self.project_dir)
+        for stored in (client_version(), None):
+            with self.subTest(stored=stored), \
+                    patch("prompttestenv.logger.log_warning") as mock_warn:
+                warn_on_client_change(stored)
                 mock_warn.assert_not_called()
+
+    def test_an_unreadable_first_line_is_an_error_and_the_file_is_untouched(self):
+        for first in ("{broken", json.dumps({"type": "gen"}), json.dumps(["meta"])):
+            with self.subTest(first=first):
+                self.log.write_text(first + "\n", encoding="utf-8")
+                before = self.log.read_bytes()
+                with self.assertRaisesRegex(ProgressLogError, "--force-restart"):
+                    ProgressState.load(self.project_dir)
+                self.assertEqual(self.log.read_bytes(), before)
+
+    def test_accepted_pairs_and_verdict_inputs_are_read_back(self):
+        start_log(self.project_dir)
+        append_event(self.project_dir, {"type": "accepted", "pairs": [
+            {"component": "candidate", "id": "A", "from": None, "to": "x"}]})
+        append_event(self.project_dir, {"type": "accepted", "pairs": [{"component": "test"}]})
+        append_event(self.project_dir, {"type": "verdict", "content": "V", "inputs": {"judge": "j"}})
+        state = ProgressState.load(self.project_dir)
+        self.assertEqual(state.accepted, {("candidate", "A", None, "x")})
+        self.assertEqual(state.verdict_inputs, {"judge": "j"})
+
+    def test_restricted_to_hides_every_other_key(self):
+        start_log(self.project_dir)
+        for cand in ("A", "B"):
+            append_event(self.project_dir, {"type": "gen", "cand_id": cand, "test_id": "t", "rep": 0})
+            append_event(self.project_dir, {"type": "eval", "cand_id": cand, "test_id": "t", "rep": 0})
+            append_event(self.project_dir, {"type": "reasoning", "cand_id": cand, "test_id": "t", "rep": 0})
+            append_event(self.project_dir, {"type": "gen", "cand_id": cand, "test_id": "t", "rep": 0})
+        kept = RunKey("A", "t", 0)
+        state = ProgressState.load(self.project_dir).restricted_to(frozenset({kept}))
+        for keys in (state.completed_gen, state.completed_eval, state.gen_events, state.eval_events,
+                     state.reasoning_events, state.stale_eval_keys, state.stale_reasoning_keys):
+            self.assertEqual(set(keys), {kept})
+        self.assertEqual(len(state.events), 8)
 
     def test_a_line_of_the_wrong_shape_is_skipped_not_fatal(self):
         """One odd line must not cost the whole log.
@@ -366,7 +402,7 @@ class TestProgressStateLoad(LoggerResetTestCase):
         load() - and since run, analyze and render all go through here, that
         made the project unreadable by every command, render included.
         """
-        ProgressState.load(self.project_dir)
+        start_log(self.project_dir)
         good = {"type": "gen", "cand_id": "C", "test_id": "t", "rep": 0,
                 "output": "real answer", "tokens": 5, "reasoning_tokens": 0,
                 "reasoning_text": "", "elapsed": 1.0}
@@ -382,7 +418,7 @@ class TestProgressStateLoad(LoggerResetTestCase):
         self.assertEqual(state.gen_events[("C", "t", 0)]["output"], "real answer")
 
     def test_an_event_missing_a_key_the_reader_needs_is_skipped(self):
-        ProgressState.load(self.project_dir)
+        start_log(self.project_dir)
         with open(Path(self.project_dir) / "progress.jsonl", "a", encoding="utf-8") as f:
             print(json.dumps({"type": "gen", "cand_id": "C"}), file=f)
 
@@ -390,28 +426,19 @@ class TestProgressStateLoad(LoggerResetTestCase):
 
         self.assertEqual(state.completed_gen, set())
 
-    def test_hash_mismatch_renames_to_bak(self):
-        ProgressState.load(self.project_dir)  # creates progress.jsonl with current hash
-        # Now change a config file so the stored hash no longer matches.
-        (Path(self.project_dir) / "candidates.json").write_text('{"changed": true}', encoding="utf-8")
-        state = ProgressState.load(self.project_dir)
-        self.assertFalse(state.hash_match)
-        self.assertTrue((Path(self.project_dir) / "progress.jsonl.bak").exists())
-
     def test_force_restart_discards_existing_progress(self):
-        ProgressState.load(self.project_dir)
+        start_log(self.project_dir)
         progress_file = Path(self.project_dir) / "progress.jsonl"
         with open(progress_file, "a", encoding="utf-8") as f:
             f.write(json.dumps({"type": "gen", "cand_id": "A", "test_id": "t1", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1}) + "\n")
 
-        state = ProgressState.load(self.project_dir, force_restart=True)
-        self.assertEqual(state.events, [])
+        start_log(self.project_dir, force_restart=True)
+        self.assertEqual(ProgressState.load(self.project_dir).events, [])
 
     def test_completed_gen_and_eval_sets_populated(self):
         progress_file = Path(self.project_dir) / "progress.jsonl"
-        current_hash = calculate_config_hash(self.project_dir)
         lines = [
-            json.dumps({"type": "meta", "config_hash": current_hash}),
+            json.dumps({"type": "meta"}),
             json.dumps({"type": "gen", "cand_id": "A", "test_id": "t1", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1}),
             json.dumps({"type": "eval", "cand_id": "A", "test_id": "t1", "rep": 0, "score": 8, "global_score": -1, "reason": "ok", "g_reason": "N/A"}),
         ]
@@ -424,13 +451,11 @@ class TestProgressStateLoad(LoggerResetTestCase):
 
     def test_trailing_corrupted_line_is_ignored(self):
         progress_file = Path(self.project_dir) / "progress.jsonl"
-        current_hash = calculate_config_hash(self.project_dir)
         progress_file.write_text(
-            json.dumps({"type": "meta", "config_hash": current_hash}) + "\n" + "{not valid json\n",
+            json.dumps({"type": "meta"}) + "\n" + "{not valid json\n",
             encoding="utf-8",
         )
         state = ProgressState.load(self.project_dir)
-        self.assertTrue(state.hash_match)
         self.assertEqual(state.events, [])
 
 
@@ -448,16 +473,14 @@ class TestProgressStateStaleness(LoggerResetTestCase):
     def setUp(self):
         self.project_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
         self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
-        for name in ("candidates.json", "judge_config.json", "test_cases.json", "global_criteria.json"):
-            (Path(self.project_dir) / name).write_text("{}", encoding="utf-8")
 
     def _load(self, *events):
-        lines = [json.dumps({"type": "meta", "config_hash": calculate_config_hash(self.project_dir)})]
+        lines = [json.dumps({"type": "meta"})]
         lines += [json.dumps(event) for event in events]
         (Path(self.project_dir) / "progress.jsonl").write_text(
             "\n".join(lines) + "\n", encoding="utf-8"
         )
-        return ProgressState.load(self.project_dir, readonly=True)
+        return ProgressState.load(self.project_dir)
 
     def _gen(self, output="answer"):
         return {"type": "gen", "cand_id": "A", "test_id": "t1", "rep": 0,
@@ -516,16 +539,6 @@ class TestProgressStateStaleness(LoggerResetTestCase):
         )
         self.assertFalse(state.stale_verdict)
 
-    def test_early_return_paths_leave_the_signals_at_their_defaults(self):
-        (Path(self.project_dir) / "progress.jsonl").write_text(
-            json.dumps({"type": "meta", "config_hash": "deadbeef"}) + "\n", encoding="utf-8"
-        )
-        state = ProgressState.load(self.project_dir, readonly=True)
-        self.assertFalse(state.hash_match)
-        self.assertEqual(state.stale_eval_keys, frozenset())
-        self.assertEqual(state.stale_reasoning_keys, frozenset())
-        self.assertFalse(state.stale_verdict)
-
 
 class TestGroupVerdictEvents(unittest.TestCase):
     def setUp(self):
@@ -534,14 +547,14 @@ class TestGroupVerdictEvents(unittest.TestCase):
 
     def test_indexed_by_request_hash_and_neutral_to_the_verdicts_staleness(self):
         for event in (
-            {"type": "meta", "config_hash": calculate_config_hash(self.project_dir)},
+            {"type": "meta"},
             _gen("answer"), _eval(),
             {"type": "verdict", "content": "V"},
             {"type": "group_verdict", "group": "G", "payload_hash": "h1", "content": "text"},
             {"type": "group_verdict", "group": "G"},  # a broken line costs only itself
         ):
             append_event(self.project_dir, event)
-        state = ProgressState.load(self.project_dir, readonly=True)
+        state = ProgressState.load(self.project_dir)
         self.assertEqual(state.group_verdicts, {"h1": "text"})
         self.assertFalse(state.stale_verdict)
 

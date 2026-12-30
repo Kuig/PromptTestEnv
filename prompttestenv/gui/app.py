@@ -12,6 +12,9 @@ import streamlit as st
 import prompttestenv.logger as logger
 from prompttestenv.api import configure_ai_logging
 from prompttestenv.config import init_project
+from prompttestenv.fingerprints import (
+    ON_CHANGE_KEEP, ON_CHANGE_MODES, ON_CHANGE_REDO, ON_CHANGE_STOP,
+)
 from prompttestenv.gui.common import browse_button, report_path, status_of
 from prompttestenv.runner import analyze_project, run_project, render_from_progress
 
@@ -20,6 +23,12 @@ configure_ai_logging()
 
 st.set_page_config(page_title="PromptTestEnv", page_icon="🧪", layout="wide")
 st.title("🧪 PromptTestEnv — LLM Benchmarking")
+
+_ON_CHANGE_LABELS = {
+    ON_CHANGE_STOP: "Stop and list them",
+    ON_CHANGE_REDO: "Redo only what changed",
+    ON_CHANGE_KEEP: "Keep them as valid",
+}
 
 st.session_state.setdefault("project_dir", "")
 st.session_state.setdefault("pending_action", None)
@@ -39,6 +48,11 @@ with st.sidebar:
     st.divider()
     output_mode = st.selectbox("Output mode", ["html", "md", "json", "winner_only"])
     force_restart = st.checkbox("Force restart (ignore progress)")
+    on_change = st.selectbox(
+        "If settings behind stored results changed", ON_CHANGE_MODES,
+        format_func=_ON_CHANGE_LABELS.get,
+        help="New candidates, tests and repetitions always run without asking.",
+    )
     retry_errors = st.checkbox("Retry errors (redo failed steps only)")
     force_reanalyze = st.checkbox("Force reanalyze (redo reasoning analysis)")
 
@@ -92,7 +106,9 @@ if pending:
                 init_project(pdir)
                 st.session_state.last_result = ("success", f"Initialized: {pdir}")
             elif action == "run":
-                result = run_project(pdir, output_mode, force_restart, retry_errors)
+                result = run_project(
+                    pdir, output_mode, force_restart, retry_errors, on_change
+                )
                 st.session_state.last_result = (status_of(result), result)
             elif action == "analyze":
                 result = analyze_project(pdir, force_reanalyze)
@@ -107,7 +123,8 @@ last = st.session_state.last_result
 if last:
     status, text = last
     if status == "error":
-        st.error(text)
+        # Two trailing spaces keep a multi-line message on its own lines.
+        st.error(text.replace("\n", "  \n"))
     elif status == "warning":
         st.warning(text)
     else:

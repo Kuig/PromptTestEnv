@@ -15,7 +15,7 @@ from prompttestenv.models import (
     TestCase,
     TestCaseResult,
 )
-from prompttestenv.progress import ProgressState
+from prompttestenv.progress import ProgressState, RunKey
 from prompttestenv.runner import (
     analyze_project,
     _generate_output,
@@ -23,7 +23,7 @@ from prompttestenv.runner import (
     render_from_progress,
     run_project,
 )
-from testutils import LoggerResetTestCase, make_temp_project
+from testutils import LoggerResetTestCase, make_temp_project, stamped, write_log
 
 
 class TestInitializeTestResults(unittest.TestCase):
@@ -278,24 +278,9 @@ class TestRunProject(LoggerResetTestCase):
         result = run_project(self.project_dir)
         self.assertIn("No test cases found", result)
 
-    def test_hash_mismatch_refuses_to_resume(self):
-        # Seed progress.jsonl with a stored hash that cannot match the real
-        # one, without going through run_project() (which would otherwise
-        # make a real LLM call before we get the chance to corrupt the file).
-        progress_file = Path(self.project_dir) / "progress.jsonl"
-        progress_file.write_text(json.dumps({"type": "meta", "config_hash": "deadbeef"}) + "\n", encoding="utf-8")
-        result = run_project(self.project_dir, output_mode="winner_only")
-        self.assertIn("configuration has changed", result)
-
-    def test_a_config_edited_mid_run_never_renames_the_log(self):
-        """The mid-run re-read is a pure read and must not judge the log.
-
-        Two Streamlit apps are meant to run side by side, one executing and one
-        editing, so a config saved during a benchmark is ordinary. A plain load
-        would rename the log the phases just filled to .bak, throwing away
-        every paid call, and append_event would then recreate it with no meta
-        line - which makes the NEXT run drop its first real event.
-        """
+    def test_a_config_edited_mid_run_does_not_disturb_the_run(self):
+        """Two Streamlit apps are meant to run side by side, one executing and
+        one editing, so a config saved during a benchmark is ordinary."""
         def _edit_the_config(*args, **kwargs):
             path = Path(self.project_dir) / "judge_config.json"
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -307,40 +292,36 @@ class TestRunProject(LoggerResetTestCase):
              patch("prompttestenv.runner.generate_verdict", return_value="V"), \
              patch("prompttestenv.runner.teardown"):
             mock_gen.return_value = [{"fake": "pending_eval"}]
-            run_project(self.project_dir, output_mode="md")
+            result = run_project(self.project_dir, output_mode="md")
 
-        self.assertFalse(
-            (Path(self.project_dir) / "progress.jsonl.bak").exists(),
-            "the mid-run re-read renamed the log it had just written",
-        )
-        self.assertTrue((Path(self.project_dir) / "progress.jsonl").exists())
+        self.assertIn("Markdown generated", result)
+        self.assertEqual([p.name for p in Path(self.project_dir).glob("progress.jsonl*")],
+                         ["progress.jsonl"])
 
     def _seed_failed_run(self, with_verdict=True):
         """A finished run whose only repetition failed on both phases."""
-        from prompttestenv.progress import calculate_config_hash
         cand = "Baseline (Flash 2.5)"
-        lines = [
-            json.dumps({"type": "meta", "config_hash": calculate_config_hash(self.project_dir)}),
-            json.dumps({
+        events = [
+            {
                 "type": "gen", "cand_id": cand, "test_id": "customer_email", "rep": 0,
                 "output": "⛔ [TIMEOUT EXCEEDED]", "tokens": 0, "reasoning_tokens": 0,
                 "reasoning_text": "", "elapsed": 240.0,
-            }),
-            json.dumps({
+            },
+            {
                 "type": "eval", "cand_id": cand, "test_id": "customer_email", "rep": 0,
                 "score": -1, "global_score": -1,
                 "reason": "⛔ [JUDGE TIMEOUT EXCEEDED]", "g_reason": "⛔ [JUDGE TIMEOUT EXCEEDED]",
-            }),
+            },
         ]
         if with_verdict:
-            lines.append(json.dumps({"type": "verdict", "content": "Verdict about the placeholders."}))
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            events.append({"type": "verdict", "content": "Verdict about the placeholders."})
+        write_log(self.project_dir, *events)
         return (cand, "customer_email", 0)
 
     def _append(self, *events):
         with open(Path(self.project_dir) / "progress.jsonl", "a", encoding="utf-8") as f:
             for event in events:
-                f.write(json.dumps(event) + "\n")
+                f.write(json.dumps(stamped(self.project_dir, event)) + "\n")
 
     def _repaired_gen(self, cand):
         return {"type": "gen", "cand_id": cand, "test_id": "customer_email", "rep": 0,
@@ -627,7 +608,7 @@ class TestConfigValidationGate(LoggerResetTestCase):
         self.assertTrue(result.startswith("Error:"), result)
         self.assertIn("used more than once", result)
         mock_gen.assert_not_called()
-        # The gate precedes ProgressState.load, so a refused project is not
+        # The gate precedes start_log, so a refused project is not
         # even given an empty log.
         self.assertFalse((Path(self.project_dir) / "progress.jsonl").exists())
 
@@ -695,17 +676,10 @@ class TestConfigValidationGate(LoggerResetTestCase):
     def test_render_skips_the_gate(self):
         """render only consumes stored results, so it must keep working on a
         project the gate would refuse."""
-        from prompttestenv.progress import calculate_config_hash
         cands = self._json("candidates.json")
         cands[1]["name"] = cands[0]["name"]
         self._write("candidates.json", cands)
-        (Path(self.project_dir) / "progress.jsonl").write_text(
-            json.dumps({"type": "meta", "config_hash": calculate_config_hash(self.project_dir)})
-            + "\n"
-            + json.dumps({"type": "verdict", "content": "Stored verdict."})
-            + "\n",
-            encoding="utf-8",
-        )
+        write_log(self.project_dir, {"type": "verdict", "content": "Stored verdict."})
 
         result = render_from_progress(self.project_dir, output_mode="md")
 
@@ -713,6 +687,8 @@ class TestConfigValidationGate(LoggerResetTestCase):
 
 
 class TestAnalyzeProject(LoggerResetTestCase):
+    KEY = RunKey("Baseline (Flash 2.5)", "customer_email", 0)
+
     def setUp(self):
         self.project_dir = make_temp_project()
         self.addCleanup(shutil.rmtree, self.project_dir, ignore_errors=True)
@@ -744,22 +720,33 @@ class TestAnalyzeProject(LoggerResetTestCase):
         with patch("prompttestenv.runner.ProgressState.load") as mock_load, \
                 patch("prompttestenv.runner.run_analysis_phase") as mock_phase:
             mock_load.return_value = ProgressState(
-                gen_events={("A", "t1", 0): {"reasoning_text": "A thought."}},
+                gen_events={self.KEY: {"reasoning_text": "A thought."}},
             )
             mock_phase.return_value = {}
             result = analyze_project(self.project_dir)
         self.assertIn("scope 'best'", result)
         self.assertIn("0/1", result)
 
+    def test_traces_no_longer_configured_are_not_paid_for(self):
+        self._set_scope("all")
+        gone = RunKey("Removed", "customer_email", 0)
+        with patch("prompttestenv.runner.ProgressState.load") as mock_load, \
+                patch("prompttestenv.runner.run_analysis_phase", return_value={}) as mock_phase:
+            mock_load.return_value = ProgressState(
+                gen_events={k: {"reasoning_text": "A thought."} for k in (self.KEY, gone)},
+            )
+            analyze_project(self.project_dir)
+        self.assertEqual(list(mock_phase.call_args.args[3].gen_events), [self.KEY])
+
     def test_stale_analyses_are_forced_through(self):
         """analyze already buys reasoning-judge calls, so unlike render it is
         allowed to repair an analysis describing a trace that no longer exists."""
         self._set_scope("best")
-        stale = frozenset({("A", "t1", 0)})
+        stale = frozenset({self.KEY})
         with patch("prompttestenv.runner.ProgressState.load") as mock_load, \
                 patch("prompttestenv.runner.run_analysis_phase") as mock_phase:
             mock_load.return_value = ProgressState(
-                gen_events={("A", "t1", 0): {"reasoning_text": "A thought."}},
+                gen_events={self.KEY: {"reasoning_text": "A thought."}},
                 stale_reasoning_keys=stale,
             )
             mock_phase.return_value = {}
@@ -780,7 +767,7 @@ class TestAnalyzeProject(LoggerResetTestCase):
         with patch("prompttestenv.runner.ProgressState.load") as mock_load, \
                 patch("prompttestenv.runner.run_analysis_phase", return_value={}) as mock_phase:
             mock_load.return_value = ProgressState(
-                gen_events={("A", "t1", 0): {"reasoning_text": "A thought."}},
+                gen_events={RunKey("A", "customer_email", 0): {"reasoning_text": "A thought."}},
             )
             analyze_project(self.project_dir)
             candidates.unlink()
@@ -823,17 +810,20 @@ class TestRenderFromProgress(LoggerResetTestCase):
         result = render_from_progress(self.project_dir)
         self.assertIn("No progress found", result)
 
+    def _set_repetitions(self, count):
+        path = Path(self.project_dir) / "judge_config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, "repetitions": count}), encoding="utf-8")
+
     def test_rebuilds_results_from_events_and_tracks_best_score(self):
-        from prompttestenv.progress import calculate_config_hash
-        current_hash = calculate_config_hash(self.project_dir)
-        lines = [
-            json.dumps({"type": "meta", "config_hash": current_hash}),
-            json.dumps({"type": "gen", "cand_id": "A", "test_id": "customer_email", "rep": 0, "output": "low quality", "tokens": 10, "reasoning_tokens": 0, "elapsed": 1.0}),
-            json.dumps({"type": "eval", "cand_id": "A", "test_id": "customer_email", "rep": 0, "score": 4, "global_score": -1, "reason": "meh", "g_reason": "N/A"}),
-            json.dumps({"type": "gen", "cand_id": "A", "test_id": "customer_email", "rep": 1, "output": "great quality", "tokens": 12, "reasoning_tokens": 0, "elapsed": 1.0}),
-            json.dumps({"type": "eval", "cand_id": "A", "test_id": "customer_email", "rep": 1, "score": 9, "global_score": -1, "reason": "excellent", "g_reason": "N/A"}),
+        self._set_repetitions(2)
+        events = [
+            {"type": "gen", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 0, "output": "low quality", "tokens": 10, "reasoning_tokens": 0, "elapsed": 1.0},
+            {"type": "eval", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 0, "score": 4, "global_score": -1, "reason": "meh", "g_reason": "N/A"},
+            {"type": "gen", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 1, "output": "great quality", "tokens": 12, "reasoning_tokens": 0, "elapsed": 1.0},
+            {"type": "eval", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 1, "score": 9, "global_score": -1, "reason": "excellent", "g_reason": "N/A"},
         ]
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_log(self.project_dir, *events)
 
         result = render_from_progress(self.project_dir)
         self.assertIn("Partial progress", result)
@@ -841,15 +831,12 @@ class TestRenderFromProgress(LoggerResetTestCase):
         self.assertIn("2 evaluation(s)", result)
 
     def test_verdict_present_generates_final_output(self):
-        from prompttestenv.progress import calculate_config_hash
-        current_hash = calculate_config_hash(self.project_dir)
-        lines = [
-            json.dumps({"type": "meta", "config_hash": current_hash}),
-            json.dumps({"type": "gen", "cand_id": "A", "test_id": "customer_email", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1}),
-            json.dumps({"type": "eval", "cand_id": "A", "test_id": "customer_email", "rep": 0, "score": 8, "global_score": -1, "reason": "ok", "g_reason": "N/A"}),
-            json.dumps({"type": "verdict", "content": "Final verdict text."}),
+        events = [
+            {"type": "gen", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1},
+            {"type": "eval", "cand_id": "Baseline (Flash 2.5)", "test_id": "customer_email", "rep": 0, "score": 8, "global_score": -1, "reason": "ok", "g_reason": "N/A"},
+            {"type": "verdict", "content": "Final verdict text."},
         ]
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_log(self.project_dir, *events)
 
         with patch("prompttestenv.runner.generate_html_report", return_value="/fake/report.html") as mock_html:
             result = render_from_progress(self.project_dir)
@@ -859,19 +846,16 @@ class TestRenderFromProgress(LoggerResetTestCase):
 
     def test_output_mode_reaches_the_renderer(self):
         """A completed run can be re-rendered in another format at no LLM cost."""
-        from prompttestenv.progress import calculate_config_hash
-        current_hash = calculate_config_hash(self.project_dir)
         # The candidate name must be one candidates.json actually declares: the
         # exporter walks the configured candidates, so a log naming an unknown
         # one contributes nothing to the payload.
         cand = "Baseline (Flash 2.5)"
-        lines = [
-            json.dumps({"type": "meta", "config_hash": current_hash}),
-            json.dumps({"type": "gen", "cand_id": cand, "test_id": "customer_email", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1}),
-            json.dumps({"type": "eval", "cand_id": cand, "test_id": "customer_email", "rep": 0, "score": 8, "global_score": -1, "reason": "ok", "g_reason": "N/A"}),
-            json.dumps({"type": "verdict", "content": "Final verdict text."}),
+        events = [
+            {"type": "gen", "cand_id": cand, "test_id": "customer_email", "rep": 0, "output": "x", "tokens": 1, "reasoning_tokens": 0, "elapsed": 0.1},
+            {"type": "eval", "cand_id": cand, "test_id": "customer_email", "rep": 0, "score": 8, "global_score": -1, "reason": "ok", "g_reason": "N/A"},
+            {"type": "verdict", "content": "Final verdict text."},
         ]
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_log(self.project_dir, *events)
 
         with patch("prompttestenv.runner.generate_verdict") as mock_verdict:
             result = render_from_progress(self.project_dir, output_mode="json")
@@ -886,12 +870,10 @@ class TestRenderFromProgress(LoggerResetTestCase):
         self.assertEqual(payload["aggregate"][cand]["score"]["mean"], 8)
 
     def test_output_mode_defaults_to_html(self):
-        from prompttestenv.progress import calculate_config_hash
-        lines = [
-            json.dumps({"type": "meta", "config_hash": calculate_config_hash(self.project_dir)}),
-            json.dumps({"type": "verdict", "content": "Final verdict text."}),
+        events = [
+            {"type": "verdict", "content": "Final verdict text."},
         ]
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_log(self.project_dir, *events)
 
         with patch("prompttestenv.runner.generate_html_report", return_value="/fake/report.html") as mock_html:
             render_from_progress(self.project_dir)
@@ -913,11 +895,11 @@ class TestRenderFromProgressDeduplicates(LoggerResetTestCase):
         self.cand = "Baseline (Flash 2.5)"
 
     def _write(self, *events):
-        from prompttestenv.progress import calculate_config_hash
-        lines = [json.dumps({"type": "meta", "config_hash": calculate_config_hash(self.project_dir)})]
-        lines += [json.dumps(event) for event in events]
-        lines.append(json.dumps({"type": "verdict", "content": "Final verdict text."}))
-        (Path(self.project_dir) / "progress.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # Two repetitions, so that a second one belongs to the project.
+        path = Path(self.project_dir) / "judge_config.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**data, "repetitions": 2}), encoding="utf-8")
+        write_log(self.project_dir, *events, {"type": "verdict", "content": "Final verdict text."})
 
     def _payload(self):
         render_from_progress(self.project_dir, output_mode="json")
@@ -966,7 +948,7 @@ class TestRenderFromProgressDeduplicates(LoggerResetTestCase):
         self._write(
             self._gen(0, "x", 1, 0.1),
             {
-                "type": "eval", "cand_id": self.cand, "test_id": "meeting_notes", "rep": 0,
+                "type": "eval", "cand_id": self.cand, "test_id": "file_analysis", "rep": 0,
                 "score": 5, "global_score": -1, "reason": "ok", "g_reason": "N/A",
             },
         )

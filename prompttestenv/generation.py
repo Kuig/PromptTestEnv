@@ -12,6 +12,7 @@ from prompttestenv.api import (
     warm_up_for_run,
 )
 from prompttestenv.config import get_app_config
+from prompttestenv.fingerprints import gen_inputs
 from prompttestenv.progress import (
     GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, GEN_UNSUPPORTED_TEXT, ProgressState, RunKey, append_event,
 )
@@ -301,6 +302,7 @@ def run_generation_phase(
                     "reasoning_text": result.reasoning_text,
                     "reasoning_is_summary": result.reasoning_is_summary,
                     "elapsed": elapsed,
+                    "inputs": gen_inputs(cand, test_result),
                 }
                 if refused:
                     event["refused"] = True

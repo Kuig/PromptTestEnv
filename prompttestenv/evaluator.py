@@ -4,6 +4,7 @@ import time
 
 import prompttestenv.logger as logger
 from prompttestenv.api import call_with_timeout, preload_model_for_run
+from prompttestenv.fingerprints import eval_inputs
 from prompttestenv.progress import (
     GEN_UNSUPPORTED_TEXT, JUDGE_TIMEOUT_TEXT, UNSUPPORTED_EVAL_TEXT, ProgressState, RunKey,
     append_event,
@@ -175,6 +176,7 @@ def run_evaluation_phase(
             "global_score": g_score,
             "reason": reason,
             "g_reason": g_reason,
+            "inputs": eval_inputs(test_result, judge_config),
         })
 
         if eval_delay > 0 and not skipped and eval_task is not pending_evals[-1]:

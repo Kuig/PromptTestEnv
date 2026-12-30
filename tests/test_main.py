@@ -46,8 +46,23 @@ class TestBuildParser(unittest.TestCase):
 
     def test_run_subcommand_rejects_both_resume_flags(self):
         """--force-restart discards the very log --retry-errors repairs."""
-        with self.assertRaises(SystemExit):
-            self.parser.parse_args(["run", "Projects/Foo", "--force-restart", "--retry-errors"])
+        args = self.parser.parse_args(["run", "Projects/Foo", "--force-restart", "--retry-errors"])
+        with patch("prompttestenv.runner.run_project") as mock_run, \
+                patch("sys.stderr"), self.assertRaises(SystemExit):
+            cmd_run(args)
+        mock_run.assert_not_called()
+
+    def test_run_subcommand_on_change_flags(self):
+        def parsed(*flags):
+            return self.parser.parse_args(["run", "Projects/Foo", *flags])
+
+        self.assertEqual(parsed().on_change, "stop")
+        self.assertEqual(parsed("--redo-changed", "--retry-errors").on_change, "redo")
+        self.assertEqual(parsed("--keep-changed").on_change, "keep")
+        for pair in (("--redo-changed", "--keep-changed"), ("--keep-changed", "--force-restart"),
+                     ("--redo-changed", "--force-restart")):
+            with self.subTest(pair), patch("sys.stderr"), self.assertRaises(SystemExit):
+                parsed(*pair)
 
     def test_show_subcommand(self):
         args = self.parser.parse_args(["show", "Projects/Foo"])
@@ -161,14 +176,14 @@ class TestCmdHandlers(LoggerResetTestCase):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--output-mode", "md"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "md", False, False)
+        mock_run.assert_called_once_with("Projects/Foo", "md", False, False, "stop")
 
     @patch("prompttestenv.runner.run_project")
     def test_cmd_run_forwards_retry_errors(self, mock_run):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--retry-errors"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, True)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop")
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_cmd_render_delegates(self, mock_render):

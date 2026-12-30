@@ -17,6 +17,9 @@ Provides:
 - ResidencyResetTestCase: clears prompttestenv.api's record of which local
   model is currently pinned resident, so no test can make another one release
   a model it never loaded.
+- stamped()/write_log(): progress.jsonl events carrying the ``inputs`` a run
+  would have written under the project's current configuration, so that a
+  seeded log counts as up to date.
 - make_temp_project(): copies the read-only tests/fixtures/smoke_project/
   fixture into a fresh temp directory and returns its path. Callers must
   never write into fixtures/smoke_project/ directly, since generation,
@@ -25,6 +28,7 @@ Provides:
 """
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -32,6 +36,8 @@ from pathlib import Path
 
 import prompttestenv.api as api
 import prompttestenv.logger as logger
+from prompttestenv.fingerprints import eval_inputs, gen_inputs, verdict_inputs
+from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCase
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 SMOKE_PROJECT_FIXTURE = FIXTURES_DIR / "smoke_project"
@@ -72,3 +78,32 @@ def make_temp_project() -> str:
     tmp_dir = tempfile.mkdtemp(prefix="prompttestenv_test_")
     shutil.copytree(SMOKE_PROJECT_FIXTURE, tmp_dir, dirs_exist_ok=True)
     return tmp_dir
+
+
+def stamped(project_dir: str, event: dict) -> dict:
+    """Add to an event the ``inputs`` a run would write under the current config.
+
+    Events about a candidate or a test the project does not configure, and the
+    kinds that carry no ``inputs``, come back as they are.
+    """
+    candidates = {c.name: c for c in Candidate.load_all(project_dir)}
+    tests = {t.id: t for t in TestCase.load_all(project_dir)}
+    judge_config = JudgeConfig.load(project_dir)
+    judge_config.global_criteria = GlobalCriteria.load(project_dir)
+    test = tests.get(event.get("test_id"))
+    if event["type"] == "gen" and test and event["cand_id"] in candidates:
+        return {**event, "inputs": gen_inputs(candidates[event["cand_id"]], test)}
+    if event["type"] == "eval" and test:
+        return {**event, "inputs": eval_inputs(test, judge_config)}
+    if event["type"] == "verdict":
+        groups = {t.id: t.group for t in tests.values()}
+        return {**event, "inputs": verdict_inputs(list(candidates.values()), groups, judge_config)}
+    return event
+
+
+def write_log(project_dir: str, *events: dict) -> Path:
+    """Write a progress.jsonl holding these events, each one stamped()."""
+    path = Path(project_dir) / "progress.jsonl"
+    lines = [{"type": "meta"}, *(stamped(project_dir, event) for event in events)]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return path

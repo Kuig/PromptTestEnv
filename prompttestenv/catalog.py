@@ -37,6 +37,7 @@ from prompttestenv.models import (
     Candidate,
     JudgeConfig,
     TestCase,
+    uses_similarity,
 )
 
 # Bound on one listing, since a local server that accepts the connection and
@@ -161,11 +162,6 @@ def _rejection(path: str, provider_name: str, instance) -> str | None:
     return None
 
 
-def _uses_similarity(expression: str) -> bool:
-    """Whether an assert lambda calls the similarity() helper."""
-    return "similarity(" in (expression or "")
-
-
 def _judges_in_use(judge_config: JudgeConfig, test_cases: list[TestCase],
                    verdict: bool) -> list[tuple[str, object]]:
     """``(role, settings)`` for each judge this project will actually call.
@@ -183,10 +179,10 @@ def _judges_in_use(judge_config: JudgeConfig, test_cases: list[TestCase],
         JUDGE_TYPE_SIMILARITY in judge_types
         or global_mode == JUDGE_TYPE_SIMILARITY
         or judge_config.reasoning_enabled
-        or any(t.judge_type == JUDGE_TYPE_ASSERT and _uses_similarity(t.criteria)
+        or any(t.judge_type == JUDGE_TYPE_ASSERT and uses_similarity(t.criteria)
                for t in test_cases)
         or (global_mode == JUDGE_TYPE_ASSERT
-            and _uses_similarity(getattr(gc, "assert_criteria", "")))
+            and uses_similarity(getattr(gc, "assert_criteria", "")))
     )
 
     judges: list[tuple[str, object]] = []

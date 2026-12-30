@@ -127,7 +127,8 @@ that is right: `round(1 + 9 * correct / total)`.
 **Test it before the run**, on at least a right answer, a wrong one, an empty
 text, a malformed one and both placeholders. Also try a lazy answer, such as all
 zeros or an empty list: if it scores well, the test does not measure what you
-think. Editing a criterion after a run invalidates its `progress.jsonl`.
+think. Editing a criterion after a run outdates the scores of that test, and
+`run --redo-changed` buys only those again.
 
 ## Verdict prompts
 
@@ -180,11 +181,9 @@ uses the ranking. Name a candidate as the example of a finding; do not go throug
 the candidates one by one.
 ```
 
-To compare two versions of a verdict prompt without paying for the responses
-again, work on a copy of the project. The prompts are part of the run hash, so
-the copy will refuse to resume until the `config_hash` on the first line of its
-`progress.jsonl` matches the new configuration. Delete its `"verdict"` lines too,
-or the old text is reused.
+To compare two versions of a verdict prompt, edit it and run the project again:
+no response or score depends on it, so only the verdict calls are made. Reports
+have one file per run, so the previous verdict stays in `Report/`.
 
 ## Local models as judges
 
@@ -258,9 +257,9 @@ scoring the sentences of a 250-sentence trace, from the mean time of one call:
 - **A very small model may not follow the format.** In `split` mode
   `qwen3.5:4b` was close to the others when it answered, but about one answer in
   fifteen, over both modes, had no usable scores.
-- **Tune it on a project you have already run.** These settings are not part of
-  the run hash, so `prompttestenv analyze` tries them without repeating any
-  generation or score. Traces already analysed are skipped unless you add
+- **Tune it on a project you have already run.** No stored
+  response or score depends on these settings, so `prompttestenv analyze` tries
+  them without repeating any. Traces already analysed are skipped unless you add
   `--force-reanalyze`.
 
 The sample is small: the scores in the table come from three traces with three

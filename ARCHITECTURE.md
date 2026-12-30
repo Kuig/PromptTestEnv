@@ -34,11 +34,10 @@ Projects/<benchmark>/
 ├── judge_config.json         ← judge LLM configuration and templates
 ├── test_cases.json           ← prompts, evaluation criteria and evaluation modes
 ├── global_criteria.json      ← global criteria, with a mode selector
-├── group_clusters.json       ← optional: efficiency-frontier settings and clusters (not hashed)
+├── group_clusters.json       ← optional: efficiency-frontier settings and clusters
 ├── system_prompts/           ← optional system prompt files
 ├── test_files/               ← attachments (images, audio, PDFs, text files)
 ├── progress.jsonl            ← resume-safe run log: every response, score and analysis
-├── progress.jsonl.bak        ← the previous log, kept when the config hash stops matching
 └── Report/                   ← generated reports, one file per run (.html / .md / .json),
                                  plus verdict_prompt_debug*.txt: the exact payload each
                                  verdict call received, overwritten on every run
@@ -126,8 +125,11 @@ beside them, in its payload, and `reporting.py` or
   first call, from the client's registry and with no network). Its counterpart
   `online_findings` checks against live listings the editor already holds, and
   only warns.
-- `progress.py`: the low-level `progress.jsonl` primitives, config hashing and
-  event appending, plus the failure placeholders a run stores in place of a
+- `fingerprints.py`: what each stored step depends on (`gen_inputs`,
+  `eval_inputs`, `verdict_inputs`) and `compare`, which sets a log against the
+  current project and returns a `ChangeSet`.
+- `progress.py`: the low-level `progress.jsonl` primitives, reading the log and
+  appending events, plus the failure placeholders a run stores in place of a
   model answer and the predicates that recognise them again.
 - `api.py`: the single door to `UnifiedAiClient`.
 - `logger.py`: the four-backend logger (console, MCP, silent, Streamlit).
@@ -156,11 +158,11 @@ be conflated. The one place the framework does not impose the range is an
 `assert` criterion's return value, which is the author's own Python and is left
 alone.
 
-**Three of the four project config files are hashed as raw bytes.** That is what
-makes resume safe, and it is why `projectio.py` edits raw dicts and never
-dataclass instances: the loaders drop unknown keys and materialise every omitted
-default, so a round trip through the dataclasses would rewrite far more of a file
-than its author changed and would silently invalidate a finished run. Key order,
+**A save rewrites only what was edited.** The project files are written by hand
+and kept under version control, which is why `projectio.py` edits raw dicts and
+never dataclass instances: the loaders drop unknown keys and materialise every
+omitted default, so a round trip through the dataclasses would rewrite far more
+of a file than its author changed. Key order,
 numeric form, trailing newline and line endings are all preserved, and identical
 bytes are not written at all.
 
@@ -177,14 +179,11 @@ builds the panels once and hands the same objects to the verdict payload, the
 HTML and the JSON, so the three cannot disagree about who is on a frontier.
 
 **What reads the results is not what was measured.** `group_clusters.json`
-decides only how a report reads the results, so it is outside the resume hash,
-and nothing in it may stop a run: an invalid part is dropped with a warning,
-while the two editing paths refuse to save it. A candidate's `role` is the
-deliberate exception: it too affects only the frontiers, where it groups the
-candidates into one frontier per role, but it lives in `candidates.json` and
-is hashed like the rest of that file, so setting one invalidates an existing
-run. A role never removes a candidate from a panel; only
-`exclude_candidates` does.
+decides only how a report reads the results, so no fingerprint covers it, and
+nothing in it may stop a run: an invalid part is dropped with a warning, while
+the two editing paths refuse to save it. The same goes for a candidate's `role`,
+which groups the candidates into one frontier per role. A role never removes a
+candidate from a panel; only `exclude_candidates` does.
 
 **The measurement instrument is not per project.** The reasoning dimensions,
 their definitions and prompts, the sentence-splitting parameters, the
@@ -214,20 +213,19 @@ flag carry `None` and read as `unknown`, never as `raw`.
 rather than receiving it in memory, which is exactly why `analyze` can run alone
 months later. The same boundary is why `render` needs no LLM.
 
-**Between the run and the measurement**: the config hash. It covers the four
-project config files and deliberately excludes two things, so that iterating on
-the *measurement* never costs a re-run of the *measured*. The
-`reasoning_analysis` scope and the `reasoning_judge` block are stripped out of
-`judge_config.json` before hashing, and the root `config.json` is not hashed at
-all. Each reasoning event instead carries a short stamp of the schema that
+**Between the run and the measurement**: the fingerprints. Every `gen`, `eval`
+and `verdict` event stores one per component it depends on, under `inputs`, so
+an edit outdates the steps it affects and no others. The `reasoning_analysis`
+scope, the `reasoning_judge` block and the root `config.json` are in none of
+them, so that iterating on the *measurement* never costs a re-run of the
+*measured*. Each reasoning event instead carries a short stamp of the schema that
 produced it, which is what lets a report notice that it mixes schema versions.
 
-**Between reading and writing the log**: `ProgressState.load(..., readonly=True)`.
-`analyze` and `render` only consume stored results, so they must not rename or
-create the log they were asked to read. `run_project`'s own re-read between the
-phases and the analysis is readonly for a different reason: it is a pure read,
-but a plain load renames the log on a hash mismatch, so a config saved from the
-editor while a benchmark runs would destroy the events the phases just wrote.
+**Between reading and writing the log**: `ProgressState.load` only ever reads,
+and says nothing about whether the results still match the project. `start_log`,
+which creates or discards a log, is called by `run_project` alone, and
+`fingerprints.compare` answers the other question. Deciding what to do about its
+answer is `run_project`'s job: `render` and `analyze` use the results as they are.
 
 **Between the library and its interfaces**: the interfaces are thin. The CLI, the
 MCP server, the library and both GUIs all call the same three functions in
@@ -251,11 +249,20 @@ to describe.
 ## Cross-cutting concerns
 
 **Resume.** `progress.jsonl` is append-only, one JSON object per line. Line 1 is
-a `meta` record holding the config hash; every later line is a `gen`, `eval`,
-`reasoning`, `group_verdict` or `verdict` event. All three phases key their completed work by
+a `meta` record; every later line is a `gen`, `eval`, `reasoning`,
+`group_verdict`, `verdict` or `accepted` event. All three phases key their completed work by
 `(candidate, test, repetition)` and skip anything already present, restoring its
-data from the log instead of re-calling the model. A hash mismatch renames the
-file to `progress.jsonl.bak` and refuses to resume silently.
+data from the log instead of re-calling the model. Keys the project no longer
+configures are left in the log and ignored.
+
+A stored step whose fingerprints differ from the current ones is outdated.
+`run_project` then runs nothing and describes the differences, unless
+`on_change` says to redo those steps, which joins them to the ones a retry
+selects, or to keep them. Keeping appends an `accepted` event listing which
+stored fingerprint stands for which current one, so the log records the decision
+and no result is rewritten. An outdated verdict never stops a run: it is written
+again from the same results, reusing the group verdicts whose request has not
+changed.
 
 `--retry-errors` narrows that skip: a key whose stored result is a placeholder
 the framework wrote, rather than a real model answer, is run again. There are

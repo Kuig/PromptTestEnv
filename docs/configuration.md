@@ -143,8 +143,8 @@ surface retry activity and `"debug"` adds the full request trace; `"silent"`
 suppresses all of it. An unrecognised value does not abort the run: it logs a
 warning and falls back to `"warning"`.
 
-The shipped `config.json` sets `"debug"`. This section is not part of the run
-hash, so changing it never invalidates a `progress.jsonl`.
+The shipped `config.json` sets `"debug"`. Changing it outdates no stored
+result.
 
 Third-party SDK chatter (httpx, the provider SDKs) is handled separately and is
 always quietened, independent of this setting.
