@@ -154,6 +154,7 @@ def run_analysis_phase(
     progress_state: ProgressState,
     force_reanalyze: bool = False,
     force_keys: frozenset[RunKey] = frozenset(),
+    system_prompts: dict[str, str] | None = None,
 ) -> dict[RunKey, dict]:
     """Analyze the stored reasoning traces that have no analysis yet.
 
@@ -174,6 +175,9 @@ def run_analysis_phase(
         force_reanalyze: If True, recompute analyses that already exist.
         force_keys: Keys whose trace was regenerated in this run, recomputed
             even when an analysis exists. See keys_to_analyze.
+        system_prompts: Candidate name to the system prompt it runs with. The
+            judge sees it beside the task, since a tone or a format assigned
+            there is part of the request.
 
     Returns:
         Mapping of (candidate, test_id, repetition) to reasoning event dicts,
@@ -221,6 +225,7 @@ def run_analysis_phase(
             user_prompt=test_result.prompt,
             criteria=test_result.criteria,
             reasoning_is_summary=event.get("reasoning_is_summary"),
+            system_prompt=(system_prompts or {}).get(cand_id, ""),
         )
         if stats is None:
             continue

@@ -123,7 +123,7 @@ Analysis is silently skipped for candidates that produce no reasoning output.
 #### How it works
 
 1. The trace is split into sentence-sized **units** procedurally, in Python. No LLM is involved, so the text never gets rewritten: units are character offsets into the stored trace, which makes full coverage and zero overlap structural guarantees rather than instructions a judge may ignore.
-2. A judge scores **every unit on every dimension**, on a 0 to 3 scale, and is given the task the candidate was asked to perform so it can tell restating the request apart from reasoning about it.
+2. A judge scores **every unit on every dimension**, on a 0 to 3 scale, and is given the task the candidate was asked to perform, with its system prompt when it has one, so it can tell restating the request apart from reasoning about it. Attachments are not passed: the judge only knows what the prompt and the trace say about them.
 3. One further call extracts the metrics, citing unit ids as evidence.
 4. Two more metrics are computed with no LLM call at all.
 
@@ -133,9 +133,11 @@ Analysis is silently skipped for candidates that produce no reasoning output.
 |---|---|
 | `framing` | Is it about understanding the problem: restating the request, weighing constraints, choosing an approach? |
 | `solving` | Does it advance the answer: recalling a fact, deducing, computing, drafting, verifying a result? |
-| `presentation` | Is it about the form of the answer: format, structure, length, tone, staying in an assigned persona? |
+| `presentation` | Is it about the form of the answer: format, structure, length, tone, staying in an assigned persona? Checking that a draft respects a rule about form, such as a word count, counts here and as `solving`. |
 
 These are **not** a partition, and this is the whole point. A sentence such as *"So it is: Paris, Berlin, Rome, though I should say it in character"* genuinely does two things at once, and forcing a single label made the old four-category scheme assign it almost arbitrarily. Each dimension therefore gets its own independent coverage in the 0 to 100% range, and the three do not add up to 100%.
+
+A **coverage** is the share of the trace, by length, whose sentences score at least 2 ("clearly present") on that dimension. It is not the average score: two judges can agree that a sentence is about form and still disagree on whether it deserves a 2 or a 3, and that should not move the figure. The 0 to 3 scores are kept, and they shade the trace in the report.
 
 Their sum is reported separately as **density**: how many concerns the trace carries per unit of text. A density near 1.0 means the model does one thing at a time; well above 1.0 means it interleaves them. Density is `-1` ("not measured") whenever even one of the three dimensions could not be measured for that repetition, rather than the sum of whichever two succeeded: a partial sum is not the same measurement as a complete one and would not be comparable across repetitions.
 
@@ -147,9 +149,9 @@ The dimensions, their definitions, their colours and the prompts that apply them
 
 - `provider`, `model`, `temperature`, `thinking`: standard LLM parameters. A fast model with `thinking: false` is the right choice.
 - `context_size` *(int, optional)*: context window to allocate. **Set this for a local judge.** Ollama sizes its context at load time, and a raw thinking trace from a local model easily exceeds the default, in which case it is truncated silently and the analysis looks plausible but is wrong.
-- `dimension_mode` *("split" | "joint", optional)*: `split` (the default) asks one single-concept question per dimension, which is what keeps the task tractable for a small local judge. `joint` asks for all three at once in a single call, sending the trace only once, which is worth it for very long traces or a strong judge.
+- `dimension_mode` *("split" | "joint", optional)*: `split` (the default) asks one single-concept question per dimension, so it makes three calls per window. `joint` asks for all three in a single call, sending the trace only once. With a strong remote judge the two give nearly the same profile (in our tests, coverages about 5 points apart on average), so `joint` is the cheaper choice there. A local judge can differ more between the two, so use the same mode in every project you want to compare. For which to choose with a local judge, see [A local reasoning judge](docs/writing-judges.md#a-local-reasoning-judge).
 - `reliability_k` *(int, optional)*: repeat the scoring k times and average. Off by default. Only meaningful with `temperature` above 0, since at low temperature the passes are near-identical and you pay k times for the same answer.
-- `max_units_per_call` *(int, optional)*: window size for long traces. Above this, units are scored in successive windows, each carrying the two preceding units as unscored context.
+- `max_units_per_call` *(int, optional)*: window size for long traces. Above this, units are scored in successive windows, each carrying the two preceding units as unscored context. For a local judge, set it well below the default: see [A local reasoning judge](docs/writing-judges.md#a-local-reasoning-judge).
 
 #### The metrics
 

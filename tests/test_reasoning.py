@@ -159,8 +159,29 @@ class TestComputeCoverages(unittest.TestCase):
         # framing occupies 10 of 30 characters at full intensity.
         self.assertAlmostEqual(stats.coverage("framing"), 10 / 30, places=3)
         self.assertAlmostEqual(stats.coverage("solving"), 20 / 30, places=3)
-        self.assertAlmostEqual(stats.coverage("presentation"), (20 * 0.5) / 30, places=3)
-        self.assertAlmostEqual(stats.density, 10 / 30 + 20 / 30 + 10 / 30, places=3)
+        self.assertEqual(stats.coverage("presentation"), 0.0, "1.5 is below the threshold of 2")
+        self.assertAlmostEqual(stats.density, 10 / 30 + 20 / 30, places=3)
+
+    def test_coverage_does_not_depend_on_how_severe_the_judge_is(self):
+        """Two judges that agree on which sentences count must report the same share."""
+        schema = make_app_config().reasoning_schema
+        coverages = []
+        for clear in (2.0, 3.0):
+            stats = ReasoningStats(units=[
+                ReasoningUnit(start=0, end=10, presentation=clear),
+                ReasoningUnit(start=10, end=40, presentation=1.0),
+            ])
+            for dimension in ("framing", "solving", "presentation"):
+                stats.set_coverage(dimension, 0.0)
+            compute_coverages(stats, schema)
+            coverages.append(stats.coverage("presentation"))
+        self.assertEqual(coverages, [0.25, 0.25])
+
+    def test_the_threshold_is_part_of_the_stamp(self):
+        schema = make_app_config().reasoning_schema
+        before = schema.stamp
+        schema.coverage_threshold = 1
+        self.assertNotEqual(schema.stamp, before)
 
     def test_coverages_may_exceed_one_in_total(self):
         """Dimensions are independent, so a sentence doing three things scores three times."""
@@ -338,7 +359,28 @@ class TestAnalyzeReasoning(unittest.TestCase):
 
         self.assertEqual(mock_llm.call_count, 2, "1 joint call + 1 metrics call")
         self.assertAlmostEqual(stats.coverage("framing"), 1.0, places=3)
-        self.assertAlmostEqual(stats.coverage("solving"), 1 / 3, places=3)
+        self.assertEqual(stats.coverage("solving"), 0.0, "a marginal score is not coverage")
+        self.assertEqual({u.solving for u in stats.units}, {1.0}, "but the unit keeps it")
+
+    def test_the_judge_sees_the_system_prompt_only_when_there_is_one(self):
+        """A tone or a persona set there is part of the request, in every call."""
+        for mode, calls in (("split", 4), ("joint", 2)):
+            self.judge_config.reasoning_judge.dimension_mode = mode
+            for system_prompt in ("Answer as a pirate.", "", "  "):
+                with self.subTest(mode=mode, system_prompt=system_prompt), \
+                        patch("prompttestenv.reasoning.get_app_config", return_value=get_app_config(reload=True)), \
+                        patch("prompttestenv.reasoning.get_llm_response") as mock_llm:
+                    mock_llm.return_value = LlmResult(text="{}")
+                    analyze_reasoning(
+                        self.TRACE, self.judge_config, user_prompt="the task", system_prompt=system_prompt
+                    )
+                    sent = [c.kwargs["user_prompt"] for c in mock_llm.call_args_list]
+                    self.assertEqual(len(sent), calls)
+                    section = "[SYSTEM PROMPT THE MODEL WAS GIVEN]\nAnswer as a pirate.\n\n[TASK THE MODEL WAS GIVEN]"
+                    for prompt in sent:
+                        self.assertIn("[TASK THE MODEL WAS GIVEN]\nthe task", prompt)
+                        self.assertEqual(section in prompt, bool(system_prompt.strip()))
+                        self.assertEqual("SYSTEM PROMPT" in prompt, bool(system_prompt.strip()))
 
     def overlapping_calls(self) -> bool:
         """Run an analysis and report whether any two judge calls overlapped in time.
@@ -497,6 +539,7 @@ class TestShippedPromptTemplates(unittest.TestCase):
             dimension_definition=dimension.definition,
             intensity_scale=self.schema.intensity_scale,
             example_json=_example_json(self.schema, joint=False),
+            system_prompt_section="",
             user_prompt="the task",
             criteria="the criteria",
             numbered_units="[1] a sentence",
@@ -513,6 +556,7 @@ class TestShippedPromptTemplates(unittest.TestCase):
             dimension_definitions="defs",
             intensity_scale=self.schema.intensity_scale,
             example_json=_example_json(self.schema, joint=True),
+            system_prompt_section="",
             user_prompt="the task",
             criteria="the criteria",
             numbered_units="[1] a sentence",
@@ -523,6 +567,7 @@ class TestShippedPromptTemplates(unittest.TestCase):
     def test_metrics_template_formats(self):
         prompt = _format_template(
             self.schema.metrics_template,
+            system_prompt_section="",
             user_prompt="the task",
             numbered_units="[1] a sentence",
             candidate_response="the answer",

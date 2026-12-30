@@ -242,8 +242,8 @@ def _load_project_config(
     Every one of run_project/analyze_project/render_from_progress needs the
     project directory to exist and the config it loads to be non-degenerate
     before doing anything else; they differ only in whether candidates.json
-    matters at all (analyze_project never reads it, since reasoning analysis
-    re-scores traces already stored, not candidates) and in what each does
+    is mandatory (analyze_project re-scores traces already stored, and reads it
+    on its own, only for the system prompts) and in what each does
     next about the progress log, which stays each caller's own concern below
     this helper.
 
@@ -450,6 +450,7 @@ def run_project(
             reasoning_events = run_analysis_phase(
                 results, judge_config, project_dir, progress_state,
                 force_keys=progress_state.stale_reasoning_keys | redo_gen,
+                system_prompts=_system_prompts(candidates),
             )
         attach_best(results, progress_state.eval_events, progress_state.gen_events)
         attach_reasoning(
@@ -485,6 +486,11 @@ def run_project(
     )
 
 
+def _system_prompts(candidates: list[Candidate]) -> dict[str, str]:
+    """Map each candidate's name to its system prompt, leaving out those without one."""
+    return {c.name: c.resolved_system_instruction for c in candidates if c.resolved_system_instruction}
+
+
 def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
     """Run only the reasoning-analysis phase on an existing progress.jsonl.
 
@@ -518,11 +524,20 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
     if not progress_state.gen_events:
         return f"No generated responses found in {project_dir}. Run the benchmark first."
 
+    # Candidates are only read for their system prompts, so a project whose
+    # candidates.json is gone can still have its stored traces analyzed.
+    try:
+        candidates = Candidate.load_all(project_dir)
+    except (OSError, *_LOADER_EXCEPTIONS) as exc:
+        logger.log_warning(f"Candidates not readable, so the judge will not see their system prompts: {exc}")
+        candidates = []
+
     results = _initialize_test_results(test_cases, project_dir)
     try:
         analyzed = run_analysis_phase(
             results, judge_config, project_dir, progress_state, force_reanalyze,
             force_keys=progress_state.stale_reasoning_keys,
+            system_prompts=_system_prompts(candidates),
         )
     finally:
         teardown()

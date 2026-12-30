@@ -1,0 +1,23 @@
+[
+    {
+        "name": "G4:4",
+        "provider": "ollama",
+        "model": "gemma4:latest",
+        "temperature": 1.0,
+        "thinking": "true"
+    },
+    {
+        "name": "G4:12",
+        "provider": "ollama",
+        "model": "gemma4:12b",
+        "temperature": 1.0,
+        "thinking": "true"
+    },
+    {
+        "name": "Q35:4",
+        "provider": "ollama",
+        "model": "qwen3.5:4b",
+        "temperature": 1.0,
+        "thinking": "true"
+    }
+]

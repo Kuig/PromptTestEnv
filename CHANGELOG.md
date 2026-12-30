@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   eLife, both with public peer review), and the verdict judge merges their
   reports into one consolidated review per paper plus an index. Its providers
   and models are placeholders, as in every example.
+- `Examples/JudgesBenchmark`, a sample project that tests the candidates as
+  judges: 30 tests in 5 groups, each one call of the test judge, the verdict
+  judge or the reasoning judge, scored against a known good answer. It is a
+  starting point for choosing a local model for each role, and its `README.md`
+  says how to add your own items.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
   adapt one in the project editor, and which file or test shows which feature.
 - `docs/writing-judges.md`, a guide to writing rubrics, `assert` lambdas and
@@ -56,6 +61,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of the project root. They keep their fixed names, so each run still
   overwrites the previous one's. Files left in the project root by earlier
   runs are not moved or deleted.
+- The reasoning analysis depends less on which strong judge reads the trace.
+  Reasoning profiles are not comparable with older ones (the schema stamp
+  changes): rerun `prompttestenv analyze --force-reanalyze` to update them.
+  - Checking whether a draft respects a rule about form, such as a word count,
+    counts as `presentation` as well as `solving`. The old definition left it
+    open, and strong judges scored the same sentences very differently in
+    `split` and `joint` mode.
+  - The top of the 0-3 scale means "central to the sentence" instead of
+    "entirely about" it, which no sentence could be on two dimensions at once.
+  - A coverage is the share of the trace whose sentences score at least 2
+    (`coverage_threshold` in `config.json`), not the average score, which
+    depended on how severe the judge was.
+  - The judge sees the candidate's system prompt, when it has one.
 
 ### Fixed
 

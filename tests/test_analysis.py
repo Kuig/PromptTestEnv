@@ -157,6 +157,20 @@ class TestScopeIsResumable(unittest.TestCase):
             )
         self.assertEqual(mock_analyze.call_count, 1)
 
+    def test_each_trace_gets_its_own_candidates_system_prompt(self):
+        self.judge_config.reasoning_analysis = REASONING_SCOPE_ALL
+        gen = {("Alpha", "t1", 0): _gen(), ("Beta", "t1", 0): _gen()}
+        with patch("prompttestenv.analysis.analyze_reasoning") as mock_analyze, \
+                patch("prompttestenv.analysis.append_event"):
+            mock_analyze.return_value = ReasoningStats()
+            run_analysis_phase(
+                self.results, self.judge_config, "proj", _state(gen, {}, {}),
+                system_prompts={"Alpha": "Be brief."},
+            )
+        self.assertEqual(
+            [c.kwargs["system_prompt"] for c in mock_analyze.call_args_list], ["Be brief.", ""]
+        )
+
 
 class TestAttachReasoningAgreesWithTheScope(unittest.TestCase):
     """The trace on screen must be the one the analysis phase chose to measure."""

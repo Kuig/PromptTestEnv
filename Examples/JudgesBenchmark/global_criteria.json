@@ -1,0 +1,6 @@
+{
+    "mode": "assert",
+    "llm_judge_criteria": "",
+    "similarity_criteria": "",
+    "assert_criteria": "s: (0, 'generation timed out') if s.startswith('⛔ [TIMEOUT EXCEEDED]') else (0, 'generation failed') if s.startswith('⛔ [GENERATION FAILED]') else (0, 'empty answer') if not s.strip() else (10, 'completed')"
+}

@@ -1197,8 +1197,9 @@ with tab_judge:
                 "Dimension mode", options,
                 index=options.index(current_mode) if current_mode in options else 0,
                 key=_skey("rj:dimmode"),
-                help="'split' asks one single-concept question per dimension, "
-                     "which a small local judge can actually answer.",
+                help="'split' asks one question per dimension, 'joint' asks all three "
+                     "in one call, which is cheaper and enough for a strong remote "
+                     "judge. Use the same mode in every project you compare.",
             )
             if "dimension_mode" in block or picked != _NULLABLE_SENTINEL:
                 block["dimension_mode"] = None if picked == _NULLABLE_SENTINEL else picked

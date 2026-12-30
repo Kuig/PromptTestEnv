@@ -429,6 +429,23 @@ def _parse_scores(
     return scores
 
 
+def _system_prompt_section(system_prompt: str) -> str:
+    """Render the candidate's system prompt for the judge, or nothing without one.
+
+    A tone, a format or a persona assigned there is part of the request: a judge
+    that does not see it takes the trace for deciding what it only recalls.
+
+    Args:
+        system_prompt: The system prompt the candidate ran with, or "".
+
+    Returns:
+        The labelled section with its trailing blank line, or "".
+    """
+    if not system_prompt.strip():
+        return ""
+    return f"[SYSTEM PROMPT THE MODEL WAS GIVEN]\n{system_prompt.strip()}\n\n"
+
+
 def _score_window(
     text: str,
     spans: list[tuple[int, int]],
@@ -438,13 +455,14 @@ def _score_window(
     user_prompt: str,
     criteria: str,
     joint: bool,
+    system_prompt: str = "",
 ) -> dict[str, dict[int, float] | None]:
     """Score one window of units on every dimension.
 
     In split mode each dimension is a separate call asking a single-concept
-    question, which is what keeps the task tractable for a small local judge.
-    The calls only run concurrently against a remote provider: a local backend
-    serves one model at a time, so parallel requests queue or force a reload.
+    question; in joint mode one call asks for all of them. Split calls
+    only run concurrently against a remote provider: a local backend serves one
+    model at a time, so parallel requests queue or force a reload.
 
     Args:
         text: The full reasoning trace.
@@ -455,6 +473,7 @@ def _score_window(
         user_prompt: The task the candidate was given.
         criteria: The criteria the task was judged against.
         joint: If True, ask for all dimensions in a single call.
+        system_prompt: The system prompt the candidate ran with, if any.
 
     Returns:
         Mapping of dimension name to per-unit intensities, or to None when that
@@ -471,6 +490,7 @@ def _score_window(
             ),
             intensity_scale=schema.intensity_scale,
             example_json=_example_json(schema, joint=True),
+            system_prompt_section=_system_prompt_section(system_prompt),
             user_prompt=user_prompt,
             criteria=criteria,
             numbered_units=numbered,
@@ -490,6 +510,7 @@ def _score_window(
             dimension_definition=dimension.definition,
             intensity_scale=schema.intensity_scale,
             example_json=_example_json(schema, joint=False),
+            system_prompt_section=_system_prompt_section(system_prompt),
             user_prompt=user_prompt,
             criteria=criteria,
             numbered_units=numbered,
@@ -515,6 +536,7 @@ def _extract_metrics(
     user_prompt: str,
     candidate_response: str,
     stats: ReasoningStats,
+    system_prompt: str = "",
 ) -> None:
     """Run the evidence-anchored metrics call and store its results.
 
@@ -531,9 +553,11 @@ def _extract_metrics(
         candidate_response: The candidate's final response.
         stats: The ReasoningStats to populate in place. Left at its -1
             sentinels when the call fails.
+        system_prompt: The system prompt the candidate ran with, if any.
     """
     prompt = _format_template(
         schema.metrics_template,
+        system_prompt_section=_system_prompt_section(system_prompt),
         user_prompt=user_prompt,
         numbered_units=_render_units(text, spans, (0, len(spans))),
         candidate_response=candidate_response,
@@ -629,10 +653,15 @@ def compute_trace_response_drift(
 def compute_coverages(stats: ReasoningStats, schema: ReasoningSchema) -> None:
     """Turn per-unit intensities into per-dimension coverages, in place.
 
-    Each coverage is a length-weighted mean intensity in [0, 1]. They are
-    deliberately not normalised to sum to 1: their sum is ``density``, which
-    says how many concerns the trace carries at once, and normalising would
-    throw exactly that away.
+    Each coverage is the share of the trace, weighted by unit length, whose
+    units score at least ``schema.coverage_threshold`` on the dimension. A mean
+    intensity would depend on how severe the judge is: two judges that agree a
+    sentence is about form, one giving it 2 and the other 3, would report
+    different coverages for the same trace. The intensities stay on the units.
+
+    Coverages are deliberately not normalised to sum to 1: their sum is
+    ``density``, which says how many concerns the trace carries at once, and
+    normalising would throw exactly that away.
 
     ``density`` is only ever the sum of a *complete* set of coverages: if any
     dimension came in already at the -1 "not measured" sentinel (a failed
@@ -642,7 +671,7 @@ def compute_coverages(stats: ReasoningStats, schema: ReasoningSchema) -> None:
 
     Args:
         stats: Stats whose ``units`` are already scored.
-        schema: The reasoning schema, for the intensity scale.
+        schema: The reasoning schema, for the coverage threshold.
     """
     total_weight = sum(u.length for u in stats.units)
     if not total_weight:
@@ -651,8 +680,10 @@ def compute_coverages(stats: ReasoningStats, schema: ReasoningSchema) -> None:
     for dimension in REASONING_DIMENSIONS:
         if stats.coverage(dimension) < 0:
             continue
-        weighted = sum(u.length * u.intensity(dimension) for u in stats.units)
-        coverage = weighted / (total_weight * schema.intensity_scale)
+        covered = sum(
+            u.length for u in stats.units if u.intensity(dimension) >= schema.coverage_threshold
+        )
+        coverage = covered / total_weight
         stats.set_coverage(dimension, round(coverage, 4))
         measured.append(coverage)
     stats.density = (
@@ -667,6 +698,7 @@ def analyze_reasoning(
     user_prompt: str = "",
     criteria: str = "",
     reasoning_is_summary: bool | None = None,
+    system_prompt: str = "",
 ) -> ReasoningStats | None:
     """Analyze a candidate's reasoning trace.
 
@@ -687,6 +719,7 @@ def analyze_reasoning(
         criteria: The criteria the task was judged against.
         reasoning_is_summary: Whether the trace is a provider-written summary
             rather than the raw chain of thought.
+        system_prompt: The system prompt the candidate ran with, if any.
 
     Returns:
         A populated ReasoningStats, or None if analysis was skipped.
@@ -732,6 +765,7 @@ def analyze_reasoning(
             scored = _score_window(
                 reasoning_text, spans, window, schema, judge_config,
                 user_prompt, criteria, joint=(mode == "joint"),
+                system_prompt=system_prompt,
             )
             for dimension, values in scored.items():
                 if values is None:
@@ -754,7 +788,7 @@ def analyze_reasoning(
     compute_coverages(stats, schema)
     _extract_metrics(
         reasoning_text, spans, schema, judge_config,
-        user_prompt, candidate_response, stats,
+        user_prompt, candidate_response, stats, system_prompt,
     )
     stats.repetition_rate = compute_repetition_rate(reasoning_text)
     stats.trace_response_drift = compute_trace_response_drift(

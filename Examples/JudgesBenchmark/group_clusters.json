@@ -1,0 +1,15 @@
+{
+    "defaults": {
+        "x_axis": "time"
+    },
+    "clusters": [
+        {
+            "name": "Reasoning judge",
+            "groups": [
+                "Reasoning: 10 units",
+                "Reasoning: 40 units",
+                "Reasoning: metrics"
+            ]
+        }
+    ]
+}

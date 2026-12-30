@@ -99,6 +99,8 @@ class ReasoningSchema:
 
     system_prompt: str = ""
     intensity_scale: int = 3
+    # Lowest score at which a sentence counts towards a dimension's coverage.
+    coverage_threshold: float = 2
     dimensions: list[ReasoningDimension] = field(default_factory=list)
     dimension_template: str = ""
     joint_template: str = ""
@@ -124,6 +126,7 @@ class ReasoningSchema:
             {
                 "system_prompt": self.system_prompt,
                 "intensity_scale": self.intensity_scale,
+                "coverage_threshold": self.coverage_threshold,
                 "dimensions": [
                     {"name": d.name, "definition": d.definition} for d in self.dimensions
                 ],

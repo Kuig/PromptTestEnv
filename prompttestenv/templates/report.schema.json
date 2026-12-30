@@ -702,15 +702,15 @@
         },
         "coverage_framing": {
           "type": "number",
-          "description": "Share of the trace, weighted by unit length, spent on framing. In [0,1], or -1 if not measured. 0.0 is a real measurement."
+          "description": "Share of the trace, weighted by unit length, whose units score at least the schema's coverage_threshold (2 as shipped) on framing. In [0,1], or -1 if not measured. 0.0 is a real measurement."
         },
         "coverage_solving": {
           "type": "number",
-          "description": "Share spent on solving. In [0,1], or -1 if not measured. 0.0 is a real measurement."
+          "description": "Same share for solving. In [0,1], or -1 if not measured. 0.0 is a real measurement."
         },
         "coverage_presentation": {
           "type": "number",
-          "description": "Share spent on presentation. In [0,1], or -1 if not measured. 0.0 is a real measurement."
+          "description": "Same share for presentation. In [0,1], or -1 if not measured. 0.0 is a real measurement."
         },
         "density": {
           "type": "number",

@@ -767,6 +767,29 @@ class TestAnalyzeProject(LoggerResetTestCase):
 
         self.assertEqual(mock_phase.call_args.kwargs["force_keys"], stale)
 
+    def test_system_prompts_reach_the_phase_and_candidates_stay_optional(self):
+        self._set_scope("best")
+        root = Path(self.project_dir)
+        (root / "system_prompts").mkdir(exist_ok=True)
+        (root / "system_prompts" / "pirate.md").write_text("Answer as a pirate.", encoding="utf-8")
+        candidates = root / "candidates.json"
+        candidates.write_text(json.dumps([
+            {"name": "A", "provider": "ollama", "model": "m", "system_prompt_file": "pirate.md"},
+            {"name": "B", "provider": "ollama", "model": "m"},
+        ]), encoding="utf-8")
+        with patch("prompttestenv.runner.ProgressState.load") as mock_load, \
+                patch("prompttestenv.runner.run_analysis_phase", return_value={}) as mock_phase:
+            mock_load.return_value = ProgressState(
+                gen_events={("A", "t1", 0): {"reasoning_text": "A thought."}},
+            )
+            analyze_project(self.project_dir)
+            candidates.unlink()
+            result = analyze_project(self.project_dir)
+
+        passed = [c.kwargs["system_prompts"] for c in mock_phase.call_args_list]
+        self.assertEqual(passed, [{"A": "Answer as a pirate."}, {}])
+        self.assertNotIn("Error", result)
+
 
 class TestRenderFromProgress(LoggerResetTestCase):
     def setUp(self):

@@ -207,6 +207,65 @@ repetitions, one machine). Take them as things to check, not as general results.
 - **Try the role before trusting it.** Run a few of your own responses, with
   scores you agree with, through the candidate judge and compare.
 
+### A local reasoning judge
+
+The [reasoning analysis](../HOWTO.md#reasoning_judge-options-judge_configjson) is the role where a mid-size local model
+came closest to the remote judges. This is the setup that did best for its cost
+in the same benchmark:
+
+```json
+"reasoning_analysis": "best",
+"reasoning_judge": {
+    "provider": "ollama",
+    "model": "gemma4:12b",
+    "temperature": 1.0,
+    "thinking": true,
+    "context_size": 65536,
+    "dimension_mode": "split",
+    "max_units_per_call": 40
+}
+```
+
+Scores are out of 10 and measure agreement with two remote judges, on the
+questions that were asked in both modes. The last column is an estimate for
+scoring the sentences of a 250-sentence trace, from the mean time of one call:
+
+| Model | Mode | Sentences per call | Score | Time per call | Whole trace |
+|---|---|---|---|---|---|
+| `gemma4:12b` | `split` | 40 | 7.4 | 26 s | about 9 min |
+| `gemma4:12b` | `joint` | 40 | 7.0 | 32 s | about 4 min |
+| `gemma4:12b` | `split` | 10 | 7.7 | 13 s | about 17 min |
+| `gemma4:26b` | `split` | 40 | 7.6 | 67 s | about 23 min |
+| `gemma4:26b` | `split` | 10 | 8.2 | 43 s | about 53 min |
+| `qwen3.8:27b` | `split` | 40 | 7.8 | 179 s | about 63 min |
+
+- **Set `max_units_per_call`.** The default is 150. Going from 10 to 40 sentences
+  in `split` mode cost from nothing to 0.8 points, for about half the time or
+  less. At 120, in an earlier round with other prompts, no model did better than
+  at 10.
+- **Prefer `split`, unless time matters more.** On average `split` was ahead of
+  `joint` with all four models and both window sizes, usually by about half a
+  point. It was not ahead on every trace. `joint` takes less than half the time
+  with `gemma4:12b`.
+- **Choose one mode and keep it.** A local judge gives different profiles in the
+  two modes, so do not compare projects analysed in different ones.
+- **Be careful with `presentation` in `joint` mode.** On a trace full of checks
+  on a rule of form (counting capital letters), three of the four models often
+  missed that those sentences are about form too, and the same model could go
+  from almost all to almost none between repetitions.
+- **`gemma4:12b` sees too much `framing`.** It was its weakest dimension, with a
+  coverage about 15 points off on average.
+- **A very small model may not follow the format.** In `split` mode
+  `qwen3.5:4b` was close to the others when it answered, but about one answer in
+  fifteen, over both modes, had no usable scores.
+- **Tune it on a project you have already run.** These settings are not part of
+  the run hash, so `prompttestenv analyze` tries them without repeating any
+  generation or score. Traces already analysed are skipped unless you add
+  `--force-reanalyze`.
+
+The sample is small: the scores in the table come from three traces with three
+repetitions each. Differences of a few tenths between two models mean nothing.
+
 ## Checklist
 
 Rubric:
@@ -231,3 +290,9 @@ Verdict prompts:
 - [ ] Nothing asks for one paragraph per candidate or per group.
 - [ ] The length is a recommendation.
 - [ ] Any score with a special meaning is explained.
+
+Local reasoning judge:
+
+- [ ] `max_units_per_call` is set, and small enough for the model.
+- [ ] Every project to compare uses the same `dimension_mode`.
+- [ ] `context_size` is set, so a long trace is not cut or refused.

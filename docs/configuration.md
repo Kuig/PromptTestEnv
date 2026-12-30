@@ -47,10 +47,15 @@ what the reasoning figures mean, so re-run `prompttestenv analyze` afterwards.
 |---|---|---|---|
 | `system_prompt` | string | `""` | System persona for every reasoning-judge call. |
 | `intensity_scale` | int | `3` | Top of the per-unit scoring scale. A unit scores `0` to this value on each dimension. |
+| `coverage_threshold` | number | `2` | Lowest score at which a unit counts towards a dimension's coverage, which is the share of the trace, by length, that reaches it. Move it together with `intensity_scale`. |
 | `dimensions` | list of objects | `[]` | The axes of the profile, in declaration order. See below. |
 | `dimension_template` | string | `""` | Prompt for one single-dimension question, used in `split` mode. |
 | `joint_template` | string | `""` | Prompt asking for all dimensions at once, used in `joint` mode. |
 | `metrics_template` | string | `""` | Prompt for the evidence-anchored metrics call. |
+
+In the three templates, `{system_prompt_section}` becomes the candidate's system
+prompt under its own heading, or nothing when it has none. A template without
+that placeholder still works, but the judge does not see the system prompt.
 
 Each entry of `dimensions` is an object:
 
@@ -92,9 +97,9 @@ A project setting any of them to `null`, or omitting it, gets the value here.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `dimension_mode` | string | `"split"` | `"split"` sends one single-concept question per dimension, which is what a small local judge can actually answer. `"joint"` asks for all three in one call, sending the trace once. |
+| `dimension_mode` | string | `"split"` | `"split"` sends one single-concept question per dimension. `"joint"` asks for all three in one call, sending the trace once: with a strong remote judge the profile is nearly the same, for a third of the scoring calls. For a local judge, see [A local reasoning judge](writing-judges.md#a-local-reasoning-judge). |
 | `reliability_k` | int | `1` | How many times to repeat the scoring and average. Only meaningful above `temperature` 0: at low temperature the passes are near-identical and you pay k times for the same answer. |
-| `max_units_per_call` | int | `150` | Window size for long traces. Above this, units are scored in successive windows, each carrying the two preceding units as unscored context. |
+| `max_units_per_call` | int | `150` | Window size for long traces. Above this, units are scored in successive windows, each carrying the two preceding units as unscored context. For a local judge, see [the same section](writing-judges.md#a-local-reasoning-judge). |
 
 ### `warmup`
 

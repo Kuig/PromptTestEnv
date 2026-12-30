@@ -9,6 +9,7 @@ project directory, the same shape `prompttestenv init` creates, plus a
 | --- | --- | --- |
 | [ModelsBenchmark](../Examples/ModelsBenchmark/README.md) | 24 in 12 groups | A reduced multi-benchmark comparison of candidate models: reasoning, coding, instruction following, factual calibration, long context, bias, emotional and moral judgement, safety, vision and trick questions. |
 | [PaperReviewer](../Examples/PaperReviewer/README.md) | 2 papers, one group each | Not a benchmark: a panel of reviewer personas reviews two published papers (PDF), and the verdict judge merges their reports into one review per paper plus an index. |
+| [JudgesBenchmark](../Examples/JudgesBenchmark/README.md) | 30 in 5 groups | The candidates are tested as judges: each test is one call of the test judge, the verdict judge or the reasoning judge, scored against a known good answer. A starting point for choosing a local judge. |
 
 ## Running an example
 
@@ -113,6 +114,20 @@ a comparison at all, as described in `HOWTO.md` > Hacking the Framework.
 | Verdict and global verdict with a fixed output layout | `judge_config.json` (`verdict_template`, `global_verdict_template`) |
 | Global score off | `global_criteria.json` (`mode: "none"`) |
 | Frontiers and score tables switched off | `group_clusters.json` (`include_in_verdict: false`, `include_score_tables: false`) |
+
+JudgesBenchmark turns the framework on itself, to answer which model can judge in
+which role. [Writing Judges](writing-judges.md#local-models-as-judges) has the
+advice that goes with it.
+
+| Feature | Where to look |
+| --- | --- |
+| Another system prompt per test, written inside the prompt | every test (`[SYSTEM INSTRUCTIONS]`) |
+| JSON mode for the candidate's answer | `tj_*`, `rs_*`, `rm_*` (`json_output`) |
+| `assert` lambda comparing a judge's score with a gold, with a tolerance | `tj_*` |
+| `assert` lambda scoring numbers per sentence against the range of two reference judges | `rs_*` |
+| `llm-judge` rubric for a long text, with key facts and a reference | `vd_*` |
+| Global score that also counts an empty answer as a failure | `global_criteria.json` |
+| Several groups of one role read together | `group_clusters.json` |
 
 Every option these files use is documented in `HOWTO.md`.
 
