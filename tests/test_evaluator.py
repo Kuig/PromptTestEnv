@@ -45,7 +45,7 @@ class TestRunEvaluationPhaseNormal(unittest.TestCase):
             mock_eval.return_value = {"score": 8, "reasoning": "good", "global_score": -1, "global_reasoning": "N/A"}
             run_evaluation_phase([task], jc, "/fake/project", ProgressState())
 
-        # best_output is analysis.attach_best's job now, not this phase's: see
+        # best is analysis.attach_best_and_worst's job now, not this phase's: see
         # TestAttachBest in test_analysis.py.
         self.assertEqual(cand_perf.scores, [8])
         mock_append.assert_called_once()
@@ -72,7 +72,7 @@ class TestRunEvaluationPhaseResume(unittest.TestCase):
 
         mock_eval.assert_not_called()
         mock_append.assert_not_called()
-        # best_reason is analysis.attach_best's job now, not this phase's.
+        # best is analysis.attach_best_and_worst's job now, not this phase's.
         self.assertEqual(cand_perf.scores, [6])
 
 
@@ -173,7 +173,7 @@ class TestRunEvaluationPhaseReasoning(unittest.TestCase):
             run_evaluation_phase([task], jc, "/fake/project", ProgressState())
 
         mock_reasoning.assert_not_called()
-        self.assertEqual(cand_perf.reasoning_analyses, [])
+        self.assertEqual(cand_perf.reasoning_profiles, {})
 
     def test_eval_event_carries_no_reasoning_payload(self):
         jc = _judge_config(reasoning_analysis="all")
@@ -191,7 +191,7 @@ class TestRunEvaluationPhaseReasoning(unittest.TestCase):
 
 
 class TestRunEvaluationPhaseScoreOrdering(unittest.TestCase):
-    """Scores append in call order; "best" is analysis.attach_best's job.
+    """Scores append in call order; "best" is analysis.attach_best_and_worst's job.
 
     This phase used to also track the best-scoring repetition's output/reason
     incrementally here, with its own strict `>` comparison duplicating
@@ -224,7 +224,7 @@ class TestRunEvaluationPhaseScoreOrdering(unittest.TestCase):
             run_evaluation_phase([task_low, task_high], jc, "/fake/project", ProgressState())
 
         self.assertEqual(cand_perf.scores, [4, 9])
-        self.assertEqual(cand_perf.best_output, "")
+        self.assertEqual(cand_perf.best.output, "")
 
 
 if __name__ == "__main__":

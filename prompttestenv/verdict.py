@@ -25,6 +25,8 @@ from prompttestenv.models import (
     REASONING_DIMENSIONS,
     REASONING_SCOPE_ALL,
     REASONING_SCOPE_BEST,
+    REASONING_SCOPE_BEST_WORST,
+    REASONING_SCOPE_WORST,
     VerdictJudgeSettings,
     format_temperature,
     pool_by_candidate,
@@ -181,6 +183,18 @@ def _format_metric(agg: dict, key: str, suffix: str = "", scale: float = 1.0) ->
     return render_measured(mean, text)
 
 
+# What each reasoning profile was measured on. "all" and "best" are stored
+# payload text: rewording them makes every saved group verdict be bought again.
+_PROFILE_MEASURED_ON = {
+    REASONING_SCOPE_ALL: "every repetition",
+    REASONING_SCOPE_BEST: "the highest-scoring repetition of each test case",
+    REASONING_SCOPE_WORST: (
+        "the lowest-scoring repetition of each test case, or its only result when "
+        "none scored lower than the others"
+    ),
+}
+
+
 def _format_reasoning_profile(analyses: list[dict], scope: str = REASONING_SCOPE_ALL) -> str:
     """Render the aggregated reasoning trace profile for one candidate.
 
@@ -192,19 +206,23 @@ def _format_reasoning_profile(analyses: list[dict], scope: str = REASONING_SCOPE
 
     Args:
         analyses: Per-repetition reasoning analysis dicts.
-        scope: The reasoning_analysis scope the figures were produced under.
+        scope: Which profile this is: "all", "best" or "worst".
 
     Returns:
         Indented multi-line block describing the trace's composition and metrics.
     """
     agg = aggregate_reasoning_stats(analyses)
     source = "provider SUMMARY of the thinking" if agg.get("is_summary") else "raw thinking trace"
-    sampled = (
-        "the single highest-scoring repetition of each test, so this profile describes "
-        "how the model reasons WHEN IT SUCCEEDS and is not a sample of its typical run"
-        if scope == REASONING_SCOPE_BEST
-        else "every repetition of each test"
-    )
+    sampled = {
+        REASONING_SCOPE_BEST: (
+            "the single highest-scoring repetition of each test, so this profile describes "
+            "how the model reasons WHEN IT SUCCEEDS and is not a sample of its typical run"
+        ),
+        REASONING_SCOPE_WORST: (
+            "the single lowest-scoring repetition of each test, so this profile describes "
+            "how the model reasons WHEN IT DOES WORST and is not a sample of its typical run"
+        ),
+    }.get(scope, "every repetition of each test")
     lines = [
         f"    Reasoning profile over the {source}, measured on {sampled} "
         f"(independent coverages, NOT shares of a whole, so they need not sum to 100%):",
@@ -379,28 +397,32 @@ def _build_overall_aggregate(
     if not judge_config.reasoning_enabled:
         return "".join(parts), False
 
-    profiles = {
-        name: (aggregate_reasoning_stats(perf.reasoning_analyses), perf.reasoning_analyses)
+    profiles = [
+        (name, label, aggregate_reasoning_stats(analyses), analyses)
         for name, perf in pooled.items()
-        if perf.reasoning_analyses
-    }
+        for label, analyses in perf.reasoning_profiles.items()
+        if analyses
+    ]
     if not profiles:
         return "".join(parts), False
 
+    two_profiles = judge_config.reasoning_analysis == REASONING_SCOPE_BEST_WORST
     measured_on = (
-        "the highest-scoring repetition of each test case"
-        if judge_config.reasoning_analysis == REASONING_SCOPE_BEST
-        else "every repetition"
+        "two repetitions of each test case, one row each: best = the highest-scoring, "
+        "worst = the lowest-scoring. A test case where no repetition scored lower than "
+        "the others counts in both rows"
+        if two_profiles
+        else _PROFILE_MEASURED_ON[judge_config.reasoning_analysis]
     )
     parts.append(
         f"\n## REASONING PROFILE (measured on {measured_on}; coverages are independent "
         "axes, NOT shares of a whole, so they need not sum to 100%)\n\n"
     )
     parts.append(_render_table(
-        ["Candidate"] + list(REASONING_DIMENSIONS)
+        ["Candidate"] + (["reps"] if two_profiles else []) + list(REASONING_DIMENSIONS)
         + ["density", "alt", "corr", "align", "drift", "repet", "n", "source"],
         [
-            [name]
+            [name] + ([label] if two_profiles else [])
             + [_metric_cell(agg, f"coverage_{d}", "%", 100, 0) for d in REASONING_DIMENSIONS]
             + [
                 _metric_cell(agg, "density"),
@@ -412,7 +434,7 @@ def _build_overall_aggregate(
                 str(agg.get("n", 0)),
                 _source_cell(analyses),
             ]
-            for name, (agg, analyses) in profiles.items()
+            for name, label, agg, analyses in profiles
         ],
     ))
     parts.append(
@@ -427,7 +449,7 @@ def _build_overall_aggregate(
     )
 
     stamps = sorted({
-        stamp for agg, _ in profiles.values() for stamp in agg.get("schema_stamps", [])
+        stamp for _, _, agg, _ in profiles for stamp in agg.get("schema_stamps", [])
     })
     if len(stamps) > 1:
         parts.append(
@@ -628,18 +650,15 @@ def _build_summary_data(
             # EXCLUDED reasoning profile per-test-case to save context. Only kept in the AGGREGATE table.
             # DO NOT DELETE THE FOLLOWING COMMENTED BLOCK! It's a reminder in case I want to put it back in later.
             #
-            # if judge_config.reasoning_enabled and perf.reasoning_analyses:
-            #     parts.append(
-            #         _format_reasoning_profile(
-            #             perf.reasoning_analyses, judge_config.reasoning_analysis
-            #         )
-            #     )
+            # if judge_config.reasoning_enabled and perf.reasoning_profiles:
+            #     for label, analyses in perf.reasoning_profiles.items():
+            #         parts.append(_format_reasoning_profile(analyses, label))
 
-            # Notes go last: best_reason is free-form judge prose that may span
+            # Notes go last: best.reason is free-form judge prose that may span
             # several lines, so indenting its continuations keeps them visibly
             # subordinate and leaves the blank line before the next candidate as
             # the one unambiguous record boundary.
-            notes = perf.best_reason.replace("\n", "\n      ")
+            notes = perf.best.reason.replace("\n", "\n      ")
             parts.append(f"    Notes: {notes}\n")
 
     # .strip(), not .rstrip(): aggregate (now the first element) opens with its

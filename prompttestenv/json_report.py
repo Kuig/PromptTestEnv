@@ -14,7 +14,7 @@ What it must keep doing, and why:
   to null. progress.jsonl already writes -1, and a consumer reading both must
   not meet two conventions. report.schema.json documents it per field, including
   where 0.0 is a real measurement instead.
-- Emit best.reasoning_text in full, because the analysis units are character
+- Emit reasoning_text in full, for best and worst alike, because the analysis units are character
   offsets into it and are unresolvable without it.
 
 report.schema.json (repo root, and a copy under templates/) is this module's
@@ -33,6 +33,7 @@ from prompttestenv.models import (
     JUDGE_TYPE_SIMILARITY,
     Candidate,
     CandidatePerformance,
+    ShownRepetition,
     calculate_stats,
     parse_grouped_verdict,
     pool_by_candidate,
@@ -50,7 +51,10 @@ from prompttestenv.reasoning import aggregate_reasoning_stats
 
 # 1.1: `frontiers`, and `role` on every configured candidate.
 # 1.2: `group_aggregate` and `ranking`.
-JSON_SCHEMA_VERSION = "1.3"
+# 1.3: `global_verdict_judge`, and a null `verdict`.
+# 2.0: `worst`, the scores of `best`, and `reasoning_profiles` in place of
+#      `reasoning_profile`.
+JSON_SCHEMA_VERSION = "2.0"
 
 
 def _stat_block(values: list) -> dict:
@@ -225,6 +229,24 @@ def _active_global_criteria(global_criteria: GlobalCriteria) -> str:
     }.get(global_criteria.mode, "")
 
 
+def _shown_block(shown: ShownRepetition) -> dict:
+    """One repetition the report shows, as the schema's shownRepetition."""
+    return {
+        "rep": shown.rep,
+        "score": shown.score,
+        "global_score": shown.global_score,
+        "output": shown.output,
+        "reason": shown.reason,
+        "global_reason": shown.global_reason,
+        # Emitted in full because the analysis units below are character
+        # offsets into it: without the text they cannot be resolved.
+        "reasoning_text": shown.reasoning_text,
+        "reasoning_analysis": (
+            shown.reasoning_analysis.to_dict() if shown.reasoning_analysis is not None else None
+        ),
+    }
+
+
 def _judge_settings(
     judge: TestJudgeSettings | VerdictJudgeSettings | FinalVerdictJudgeSettings,
 ) -> dict:
@@ -324,7 +346,7 @@ def generate_json_report(
 
     What it adds over the HTML is the per-repetition raw values the page
     reduces to mean and std. What it leaves out is the responses of the
-    repetitions that were not the best one: those live in progress.jsonl.
+    repetitions that were neither the best nor the worst one: those live in progress.jsonl.
 
     The -1 "not measured" sentinel is written through unchanged rather than
     mapped to null, so this file and progress.jsonl share one convention. The
@@ -355,7 +377,10 @@ def generate_json_report(
     for name, perf in stats.items():
         block = _perf_block(perf)
         block["combined_avg"] = perf.combined_avg
-        block["reasoning_profile"] = aggregate_reasoning_stats(perf.reasoning_analyses)
+        block["reasoning_profiles"] = {
+            label: aggregate_reasoning_stats(analyses)
+            for label, analyses in perf.reasoning_profiles.items()
+        }
         aggregate[name] = block
 
     test_cases = []
@@ -366,19 +391,8 @@ def generate_json_report(
             if not perf:
                 continue
             block = _perf_block(perf)
-            block["best"] = {
-                "output": perf.best_output,
-                "reason": perf.best_reason,
-                "global_reason": perf.best_global_reason,
-                # Emitted in full because the analysis units below are character
-                # offsets into it: without the text they cannot be resolved.
-                "reasoning_text": perf.best_reasoning_text,
-                "reasoning_analysis": (
-                    perf.best_reasoning_analysis.to_dict()
-                    if perf.best_reasoning_analysis is not None
-                    else None
-                ),
-            }
+            block["best"] = _shown_block(perf.best)
+            block["worst"] = _shown_block(perf.worst) if perf.worst is not None else None
             per_candidate[cand.name] = block
         test_cases.append({
             "test_id": row.test_id,

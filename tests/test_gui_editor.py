@@ -647,6 +647,18 @@ class TestRunImpact(EditorTestCase):
         self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
 
 
+class TestReasoningScope(EditorTestCase):
+    def test_best_and_worst_is_offered_and_saved(self):
+        at = self._app()
+        at.radio(key=self._key(at, "jc:scope")).set_value("best+worst")
+        at.run()
+        self._click(at, "💾 Save")
+        at.run()
+        self.assertEqual(list(at.exception), [])
+        saved = json.loads((Path(self.project_dir) / "judge_config.json").read_text("utf-8"))
+        self.assertEqual(saved["reasoning_analysis"], "best+worst")
+
+
 class TestMinimalJudgeConfig(EditorTestCase):
     def test_opening_and_browsing_adds_no_default_to_the_file(self):
         """Every widget must show the default the run uses, or the next rerun writes it."""

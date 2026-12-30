@@ -22,6 +22,7 @@ from prompttestenv.models import (
     JudgeConfig,
     ReasoningStats,
     ReasoningUnit,
+    ShownRepetition,
     TestCaseResult,
 )
 from prompttestenv.frontier import ClusterSpec, GroupClusters, build_panels
@@ -141,13 +142,19 @@ def build_payload(project_dir: str, *, grouped: bool, filename: str, with_verdic
             perf.times.extend([1.25, 2.5])
             perf.tokens.extend([150, 160])
             perf.reasoning_tokens.extend([200, 210])
-            perf.best_output = "hello"
-            perf.best_reason = "good"
-            perf.best_global_reason = "fine"
+            perf.best.output = "hello"
+            perf.best.reason = "good"
+            perf.best.global_reason = "fine"
             if analysis is not None:
-                perf.best_reasoning_text = "first second"
-                perf.best_reasoning_analysis = analysis
-                perf.reasoning_analyses.append(analysis.to_dict())
+                perf.best.reasoning_text = "first second"
+                perf.best.reasoning_analysis = analysis
+                perf.reasoning_profiles.setdefault("all", []).append(analysis.to_dict())
+                perf.reasoning_profiles["worst"] = [analysis.to_dict()]
+                # On one candidate only, so both the object and the null are checked.
+                perf.worst = ShownRepetition(
+                    rep=1, score=2, output="x", reasoning_text="first second",
+                    reasoning_analysis=analysis,
+                )
             row.candidates_perf[name] = perf
         rows.append(row)
 
@@ -217,7 +224,7 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
 
     def test_declared_schema_version_matches_the_exporter(self):
         payload = build_payload(self.project_dir, grouped=False, filename="version.json")
-        self.assertEqual(payload["schema_version"], "1.3")
+        self.assertEqual(payload["schema_version"], "2.0")
 
     def test_the_guard_actually_catches_an_undeclared_key(self):
         """Without this, a walker that silently passes everything looks like a green guard."""
@@ -240,12 +247,14 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
         payload = build_payload(self.project_dir, grouped=False, filename="canary3.json")
         payload["aggregate"]["Baseline"]["surprise"] = 1
         payload["test_cases"][0]["candidates"]["Baseline"]["best"]["surprise"] = 1
+        payload["test_cases"][0]["candidates"]["Baseline"]["worst"]["surprise"] = 1
+        payload["aggregate"]["Baseline"]["reasoning_profiles"]["surprise"] = {}
         payload["group_aggregate"][0]["candidates"]["Baseline"]["surprise"] = 1
         payload["ranking"][0]["surprise"] = 1
         walker = SchemaWalker(self.schema)
         walker.check(payload, self.schema)
         self.assertEqual(
-            len([p for p in walker.problems if "surprise" in p]), 4,
+            len([p for p in walker.problems if "surprise" in p]), 6,
             f"the walker did not descend into all the composed objects: {walker.problems}",
         )
 

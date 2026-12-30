@@ -13,6 +13,8 @@ from prompttestenv.models import (
     FinalVerdictJudgeSettings,
     NOT_MEASURED,
     REASONING_SCOPE_ALL,
+    REASONING_SCOPE_BEST,
+    REASONING_SCOPE_BEST_WORST,
     REASONING_SCOPE_NONE,
     Candidate,
     CandidatePerformance,
@@ -20,6 +22,7 @@ from prompttestenv.models import (
     JudgeConfig,
     ReasoningStats,
     ReasoningUnit,
+    ShownRepetition,
     TestCaseResult,
 )
 from prompttestenv.reporting import (
@@ -141,8 +144,8 @@ class TestGenerateHtmlReport(unittest.TestCase):
         perf.scores.append(9.0)
         perf.times.append(1.2)
         perf.tokens.append(50)
-        perf.best_output = "hello"
-        perf.best_reason = "good"
+        perf.best.output = "hello"
+        perf.best.reason = "good"
         result.candidates_perf["Baseline"] = perf
         self.results = [result]
         self.judge_config = JudgeConfig()
@@ -221,15 +224,14 @@ class TestBuildTraceSegments(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _perf(self, unit: ReasoningUnit) -> CandidatePerformance:
-        perf = CandidatePerformance()
-        perf.best_reasoning_text = "0123456789"
-        perf.best_reasoning_analysis = ReasoningStats(units=[unit])
-        return perf
+    def _shown(self, unit: ReasoningUnit) -> ShownRepetition:
+        return ShownRepetition(
+            reasoning_text="0123456789", reasoning_analysis=ReasoningStats(units=[unit]),
+        )
 
     def test_measured_dimension_is_tinted(self):
         unit = ReasoningUnit(start=0, end=10, framing=3.0, solving=0.0, presentation=0.0)
-        segments = build_trace_segments(self._perf(unit))
+        segments = build_trace_segments(self._shown(unit))
         self.assertEqual(len(segments), 1)
         self.assertNotEqual(segments[0]["background"], "transparent")
 
@@ -243,14 +245,14 @@ class TestBuildTraceSegments(unittest.TestCase):
         the sentinel must show up explicitly instead of a misleading -1.0/3.
         """
         unit = ReasoningUnit(start=0, end=10, framing=-1.0, solving=0.0, presentation=0.0)
-        segments = build_trace_segments(self._perf(unit))
+        segments = build_trace_segments(self._shown(unit))
         title = segments[0]["title"]
         self.assertIn(f"framing: {NOT_MEASURED}", title)
         self.assertIn("solving: 0.0/3", title)
 
     def test_fully_unmeasured_unit_renders_with_no_colour(self):
         unit = ReasoningUnit(start=0, end=10, framing=-1.0, solving=-1.0, presentation=-1.0)
-        segments = build_trace_segments(self._perf(unit))
+        segments = build_trace_segments(self._shown(unit))
         self.assertEqual(segments[0]["background"], "transparent")
         self.assertIn(f"framing: {NOT_MEASURED}", segments[0]["title"])
 
@@ -286,8 +288,8 @@ class TestReportStatsSurviveTheTemplate(unittest.TestCase):
         perf.times.append(1.25)
         perf.tokens.append(150)
         perf.reasoning_tokens.append(200)
-        perf.best_output = "hello"
-        perf.best_reason = "good"
+        perf.best.output = "hello"
+        perf.best.reason = "good"
         row.candidates_perf["Baseline"] = perf
         self.results = [row]
         self.judge_config = JudgeConfig()
@@ -311,12 +313,61 @@ class TestReportStatsSurviveTheTemplate(unittest.TestCase):
         self.judge_config.group_verdicts = True
         self.assertIn("big-model", self._render())
 
+    def _set_worst(self, **fields) -> None:
+        self.results[0].candidates_perf["Baseline"].worst = ShownRepetition(
+            rep=3, score=2, global_score=6, **fields
+        )
+
+    def test_both_repetitions_are_shown_with_their_own_scores(self):
+        self.results[0].candidates_perf["Baseline"].best.rep = 0
+        self.results[0].candidates_perf["Baseline"].best.score = 9
+        self._set_worst(output="a poor answer", reason="wrong total")
+        self.global_criteria = GlobalCriteria(mode="llm-judge")
+        content = self._render()
+        self.assertIn("<strong>Best response</strong> (rep 1, task 9, global N/A)", content)
+        self.assertIn("<strong>Worst response</strong> (rep 4, task 2, global 6)", content)
+        self.assertIn("a poor answer", content)
+        self.assertIn("wrong total", content)
+
+    def test_without_a_worst_the_note_says_why(self):
+        self.results[0].candidates_perf["Baseline"].worst_note = "No worst response: a reason."
+        content = self._render()
+        self.assertNotIn("<strong>Worst response</strong>", content)
+        self.assertIn("No worst response: a reason.", content)
+
+    def test_an_empty_response_is_declared(self):
+        self._set_worst(output=" ")
+        self.assertIn("Empty response.", self._render())
+        self._set_worst(output="", only_reasoning=True)
+        self.assertIn("Empty response: the model returned only its reasoning.", self._render())
+
+    def test_each_repetition_draws_its_own_trace(self):
+        self.judge_config.reasoning_analysis = REASONING_SCOPE_BEST_WORST
+        best = self.results[0].candidates_perf["Baseline"].best
+        best.reasoning_text = "winning thought"
+        self._set_worst(output="x", reasoning_text="losing thought")
+        for shown in (best, self.results[0].candidates_perf["Baseline"].worst):
+            shown.reasoning_analysis = ReasoningStats(units=[ReasoningUnit(start=0, end=7)])
+        content = self._render()
+        self.assertLess(content.index(">winning</span>"), content.index(">losing </span>"))
+
+    def test_two_profiles_are_titled_and_one_is_not(self):
+        profiles = self.results[0].candidates_perf["Baseline"].reasoning_profiles
+        profiles["best"] = [ReasoningStats(density=1.5).to_dict()]
+        self.judge_config.reasoning_analysis = REASONING_SCOPE_BEST
+        self.assertNotIn("Reasoning in the", self._render())
+        profiles["worst"] = [ReasoningStats(density=0.5).to_dict()]
+        self.judge_config.reasoning_analysis = REASONING_SCOPE_BEST_WORST
+        content = self._render()
+        self.assertIn("Reasoning in the best repetitions", content)
+        self.assertIn("Reasoning in the worst repetitions", content)
+
     def test_combined_average_reaches_the_header_badge(self):
         self.assertIn("7.0", self._render())
 
     def test_cost_per_point_is_shown_when_analysis_is_enabled(self):
         self.judge_config.reasoning_analysis = REASONING_SCOPE_ALL
-        self.results[0].candidates_perf["Baseline"].reasoning_analyses.append(
+        self.results[0].candidates_perf["Baseline"].reasoning_profiles.setdefault("all", []).append(
             ReasoningStats(density=1.5).to_dict()
         )
         content = self._render()
@@ -378,7 +429,7 @@ class TestReportStatsSurviveTheTemplate(unittest.TestCase):
         Jinja `measured` filter, not just the Python-side formatters, now
         renders the one canonical N/A."""
         self.judge_config.reasoning_analysis = REASONING_SCOPE_ALL
-        self.results[0].candidates_perf["Baseline"].reasoning_analyses.append(
+        self.results[0].candidates_perf["Baseline"].reasoning_profiles.setdefault("all", []).append(
             ReasoningStats(alt_path=-1, autocorrect=3, alignment_score=8).to_dict()
         )
         content = self._render()

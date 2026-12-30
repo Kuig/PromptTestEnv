@@ -21,7 +21,7 @@
     "schema_version": {
       "type": "string",
       "description": "Version of this report format. Bumped when the payload shape changes.",
-      "examples": ["1.3"]
+      "examples": ["2.0"]
     },
     "generated_at": {
       "type": "string",
@@ -167,8 +167,8 @@
             },
             "scope": {
               "type": "string",
-              "enum": ["none", "best", "all"],
-              "description": "Which traces were analysed. \"best\" measures only the highest-scoring repetition of each candidate x test case — the one this file reports under `best` — so its figures are not comparable with an \"all\" run's."
+              "enum": ["none", "best", "worst", "best+worst", "all"],
+              "description": "Which traces were analysed. \"best\" and \"worst\" measure one repetition of each candidate x test case, the highest- or the lowest-scoring one, and \"best+worst\" measures both as two separate profiles. The figures of different scopes are not comparable, except the two profiles of \"best+worst\" with each other."
             },
             "schema_stamp": {
               "type": "string",
@@ -233,15 +233,22 @@
       "additionalProperties": {
         "allOf": [{ "$ref": "#/$defs/performance" }],
         "type": "object",
-        "required": ["combined_avg", "reasoning_profile"],
+        "required": ["combined_avg", "reasoning_profiles"],
         "unevaluatedProperties": false,
         "properties": {
           "combined_avg": {
             "type": "number",
             "description": "Task and global score means averaged, or whichever of the two was actually measured. -1 when neither was. This is the headline figure the HTML shows next to each candidate's name."
           },
-          "reasoning_profile": {
-            "$ref": "#/$defs/reasoningProfile"
+          "reasoning_profiles": {
+            "type": "object",
+            "description": "The reasoning figures, one profile per set of repetitions the scope covers: `all`, `best`, `worst`, or both `best` and `worst` under \"best+worst\". An EMPTY OBJECT when nothing was analysed. A test case where no repetition scored lower than the others contributes the same repetition to `best` and to `worst`, so both cover the same test cases.",
+            "additionalProperties": false,
+            "properties": {
+              "best": { "$ref": "#/$defs/reasoningProfile" },
+              "worst": { "$ref": "#/$defs/reasoningProfile" },
+              "all": { "$ref": "#/$defs/reasoningProfile" }
+            }
           }
         }
       }
@@ -339,45 +346,19 @@
             "additionalProperties": {
               "allOf": [{ "$ref": "#/$defs/performance" }],
               "type": "object",
-              "required": ["best"],
+              "required": ["best", "worst"],
               "unevaluatedProperties": false,
               "properties": {
                 "best": {
-                  "type": "object",
-                  "description": "The highest-scoring repetition of this candidate on this test case — the one the HTML report displays. The other repetitions' texts are not in this file; they are in progress.jsonl.",
-                  "required": [
-                    "output",
-                    "reason",
-                    "global_reason",
-                    "reasoning_text",
-                    "reasoning_analysis"
-                  ],
-                  "additionalProperties": false,
-                  "properties": {
-                    "output": {
-                      "type": "string",
-                      "description": "The response text. Empty when no repetition produced one."
-                    },
-                    "reason": {
-                      "type": "string",
-                      "description": "The task judge's justification for the score."
-                    },
-                    "global_reason": {
-                      "type": "string",
-                      "description": "The global judge's justification. Empty when global scoring is off."
-                    },
-                    "reasoning_text": {
-                      "type": "string",
-                      "description": "The thinking trace of this repetition, verbatim. Emitted in full because `reasoning_analysis.units` are character offsets into THIS string: without it they cannot be resolved. Empty when the model returned no trace. Whether it is the raw chain of thought or a provider-written summary is recorded in reasoning_analysis.reasoning_is_summary."
-                    },
-                    "reasoning_analysis": {
-                      "description": "The per-unit analysis of `reasoning_text`, or null when this trace was not analysed (analysis off, or scope \"best\" and this was not the best repetition).",
-                      "oneOf": [
-                        { "type": "null" },
-                        { "$ref": "#/$defs/reasoningAnalysis" }
-                      ]
-                    }
-                  }
+                  "$ref": "#/$defs/shownRepetition",
+                  "description": "The highest-scoring repetition of this candidate on this test case, the earliest one on a tie."
+                },
+                "worst": {
+                  "description": "The lowest-scoring repetition, the earliest one on a tie, or null when no repetition can be called the worst: only one was scored, they all scored the same, or the lower-scoring ones are timeouts or provider errors. An empty response without a reasoning trace is reported here only when no other one scored below the best.",
+                  "oneOf": [
+                    { "type": "null" },
+                    { "$ref": "#/$defs/shownRepetition" }
+                  ]
                 }
               }
             }
@@ -640,9 +621,63 @@
       }
     },
 
+    "shownRepetition": {
+      "type": "object",
+      "description": "One repetition in full, the ones the HTML report displays. The texts of the repetitions that are neither the best nor the worst are not in this file; they are in progress.jsonl.",
+      "required": [
+        "rep",
+        "score",
+        "global_score",
+        "output",
+        "reason",
+        "global_reason",
+        "reasoning_text",
+        "reasoning_analysis"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rep": {
+          "type": "integer",
+          "minimum": -1,
+          "description": "Repetition number, counted from 0 as in progress.jsonl (the HTML counts from 1). -1 when nothing was generated."
+        },
+        "score": {
+          "type": "number",
+          "description": "This repetition's task score. -1 when not measured."
+        },
+        "global_score": {
+          "type": "number",
+          "description": "This repetition's global score. -1 when not measured or when global scoring is off."
+        },
+        "output": {
+          "type": "string",
+          "description": "The response text. Empty when the model returned none, which can happen when it used up its context while thinking."
+        },
+        "reason": {
+          "type": "string",
+          "description": "The task judge's justification for the score."
+        },
+        "global_reason": {
+          "type": "string",
+          "description": "The global judge's justification. Empty when global scoring is off."
+        },
+        "reasoning_text": {
+          "type": "string",
+          "description": "The thinking trace of this repetition, verbatim. Emitted in full because `reasoning_analysis.units` are character offsets into THIS string: without it they cannot be resolved. Empty when the trace was not analysed or the model returned none. Whether it is the raw chain of thought or a provider-written summary is recorded in reasoning_analysis.reasoning_is_summary."
+        },
+        "reasoning_analysis": {
+          "description": "The per-unit analysis of `reasoning_text`, or null when this trace was not analysed.",
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/reasoningAnalysis" }
+          ]
+        }
+      }
+    },
+
     "reasoningProfile": {
       "type": "object",
-      "description": "Reasoning figures pooled over every analysed repetition of one candidate. An EMPTY OBJECT when nothing was analysed. Keys are avg_<metric> and std_<metric> for each metric of reasoningAnalysis, plus the three below. A coverage of 0.0 is a real measurement — the trace really spent none of itself on that dimension — and must not be read as -1 'not measured'.",
+      "description": "Reasoning figures pooled over the analysed repetitions one profile covers. Keys are avg_<metric> and std_<metric> for each metric of reasoningAnalysis, plus the three below. A coverage of 0.0 is a real measurement — the trace really spent none of itself on that dimension — and must not be read as -1 'not measured'.",
       "properties": {
         "n": {
           "type": "integer",
@@ -685,7 +720,7 @@
       "properties": {
         "units": {
           "type": "array",
-          "description": "The trace's units in order, each a character span of best.reasoning_text.",
+          "description": "The trace's units in order, each a character span of the same repetition's reasoning_text.",
           "items": {
             "type": "object",
             "required": ["start", "end", "framing", "solving", "presentation"],
@@ -693,11 +728,11 @@
             "properties": {
               "start": {
                 "type": "integer",
-                "description": "Inclusive start offset into best.reasoning_text."
+                "description": "Inclusive start offset into that reasoning_text."
               },
               "end": {
                 "type": "integer",
-                "description": "Exclusive end offset into best.reasoning_text. Gaps between consecutive units are whitespace."
+                "description": "Exclusive end offset into that reasoning_text. Gaps between consecutive units are whitespace."
               },
               "framing": {
                 "type": "number",

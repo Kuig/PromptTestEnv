@@ -1,3 +1,55 @@
+{#- One repetition in full, everything about it folded under its own title. -#}
+{% macro repetition_block(title, shown, open=false) %}
+<details class="rep-block"{% if open %} open{% endif %}>
+    <summary><strong>{{ title }}</strong>{% if shown.rep >= 0 %} (rep {{ shown.rep + 1 }}, task {{ ("{:g}".format(shown.score)) | measured(shown.score) }}{% if global_criteria.mode != 'none' %}, global {{ ("{:g}".format(shown.global_score)) | measured(shown.global_score) }}{% endif %}){% endif %}</summary>
+    <details>
+        <summary><strong>Evaluation reasons</strong></summary>
+        <div style="font-size:0.8em;color:#666; margin-top:5px;">
+            <b>Task:</b> <i>{{ shown.reason }}</i><br><br>
+            <b>Global:</b> <i>{{ shown.global_reason }}</i>
+        </div>
+    </details>
+    {% if shown.is_empty %}
+    <div class="density-note">Empty response{% if shown.only_reasoning %}: the model returned only its reasoning{% endif %}.</div>
+    {% else %}
+    <details>
+        <summary><strong>Response</strong></summary>
+        <pre style="margin-top:10px;">{{ shown.output }}</pre>
+    </details>
+    {% endif %}
+    {% if reasoning_analysis_enabled and shown.reasoning_analysis %}
+        {% set ra = shown.reasoning_analysis %}
+        <details>
+            <summary><strong>🧠 Reasoning Analysis</strong></summary>
+            <div style="font-size:0.8em; margin-top:8px; color:#444;">
+                Alt paths <b>{{ (ra.alt_path | string) | measured(ra.alt_path) }}</b> &nbsp;|
+                Self-corrections <b>{{ (ra.autocorrect | string) | measured(ra.autocorrect) }}</b> &nbsp;|
+                Alignment <b>{{ (ra.alignment_score ~ "/10") | measured(ra.alignment_score) }}</b>
+                {% if ra.trace_response_drift >= 0 %}&nbsp;| Trace/response similarity <b>{{ "{:.2f}".format(ra.trace_response_drift) }}</b>{% endif %}
+                &nbsp;| Density <b>{{ ("{:.2f}".format(ra.density)) | measured(ra.density) }}</b>
+                &nbsp;| Repetition rate <b>{{ ("{:.0f}%".format(ra.repetition_rate * 100)) | measured(ra.repetition_rate) }}</b>
+                <br><br>
+                {% for dim in reasoning_dimensions %}
+                    {% set cov = ra.coverage(dim.name) %}
+                    <div class="dim-row" title="{{ dim.definition }}">
+                        <span class="dim-name">{{ dim.name }}</span>
+                        <span class="dim-track">{% if cov >= 0 %}<span class="dim-fill" style="width:{{ (cov * 100) | round(1) }}%; background:{{ dim.color }};"></span>{% endif %}</span>
+                        <span class="dim-val">{{ ("{:.0f}%".format(cov * 100)) | measured(cov) }}</span>
+                    </div>
+                {% endfor %}
+                <div class="reasoning-legend" style="margin:6px 0;">
+                    {% for dim in reasoning_dimensions %}<span style="color:{{ dim.color }};">{{ dim.name }}</span>{% endfor %}
+                </div>
+                <div class="density-note">
+                    {{ ra.units | length }} units
+                    &nbsp;|&nbsp; ⑂ alternative &nbsp; &#8634; self-correction &nbsp; &#9888; contradicted by the response
+                </div>
+                <div class="trace-view">{% for seg in build_trace_segments(shown) %}{% if seg.unit_id %}<span class="trace-unit" style="background:{{ seg.background }};" title="[{{ seg.unit_id }}] {{ seg.title }}">{{ seg.text }}</span>{% if seg.markers %}<span class="trace-marker">{{ seg.markers }}</span>{% endif %}{% else %}{{ seg.text }}{% endif %}{% endfor %}</div>
+            </div>
+        </details>
+    {% endif %}
+</details>
+{% endmacro -%}
 <!DOCTYPE html>
 <html>
 <head>
@@ -41,6 +93,10 @@
         .trace-marker { font-size: 0.85em; vertical-align: super; color: #c62828; font-weight: bold; }
         .reasoning-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 0.72em; color: #555; margin-top: 3px; }
         .reasoning-legend span::before { content: '\25A0 '; }
+        /* One shown repetition (best or worst) of a test case. */
+        .rep-block { margin-top: 8px; padding: 6px 8px; border: 1px solid #e4e8ec; border-radius: 6px; }
+        .rep-block details { margin: 5px 0 0 12px; }
+        .profile-title { font-size: 0.8em; font-weight: bold; margin-top: 8px; }
         /* Efficiency frontiers (frontier_plot.py). */
         .frontier-figure { margin: 14px 0; padding: 10px; background: #fff; border: 1px solid #e4e3df; border-radius: 6px; max-width: 640px; }
         .frontier-figure figcaption { font-size: 0.85em; color: #333; margin-bottom: 6px; }
@@ -104,9 +160,12 @@
                             Tokens: {{ "{:.0f}".format(s.tokens_mean) }} &plusmn; {{ "{:.0f}".format(s.tokens_std) }} (💭 {{ "{:.0f}".format(s.reasoning_tokens_mean) }} &plusmn; {{ "{:.0f}".format(s.reasoning_tokens_std) }}{% if s.reasoning_cost_per_point >= 0 %} | <span title="Thinking tokens per point of task score, so lower is cheaper. A diagnostic, not a ranking key: a candidate that thinks little and fails also scores well here.">{{ format_cost_per_point(s.reasoning_cost_per_point) }}/point</span>{% endif %}) | ⏱️ {{ "{:.2f}".format(s.time_mean) }}s &plusmn; {{ "{:.2f}".format(s.time_std) }}s{% if s.refusals %} | <span title="Repetitions the model declined to answer. Each is still judged on whatever it produced before declining.">🚫 {{ s.refusals }} refused</span>{% endif %}
                         </span>
                         {% if reasoning_analysis_enabled %}
-                            {% set rs = reasoning_stats.get(cand.name, {}) %}
-                            {% if rs %}
+                            {% set profiles = reasoning_stats.get(cand.name, {}) %}
+                            {% for label, rs in profiles.items() if rs %}
                             <div style="margin-top:6px; text-align:left;">
+                                {% if judge_config.reasoning_analysis == 'best+worst' %}
+                                <div class="profile-title" title="A test case where no repetition scored lower than the others counts in both profiles.">Reasoning in the {{ label }} repetitions</div>
+                                {% endif %}
                                 {% if rs.is_summary %}
                                 <div class="summary-banner">
                                     &#9888; This provider returns a <b>summary</b> of the model's thinking, not the
@@ -132,7 +191,7 @@
                                     </div>
                                 {% endfor %}
                             </div>
-                            {% endif %}
+                            {% endfor %}
                         {% endif %}
                     </td>
                 {% endfor %}
@@ -188,48 +247,11 @@
                                         <span style="font-size:0.8em">Global</span>
                                     </div>
                                 </div>
-                                <details>
-                                    <summary><strong>Evaluation Reasons</strong></summary>
-                                    <div style="font-size:0.8em;color:#666; margin-top:5px;">
-                                        <b>Task:</b> <i>{{ perf.best_reason }}</i><br><br>
-                                        <b>Global:</b> <i>{{ perf.best_global_reason }}</i>
-                                    </div>
-                                </details>
-                                <details style="margin-top:5px;">
-                                    <summary><strong>Best Model Response</strong></summary>
-                                    <pre style="margin-top:10px;">{{ perf.best_output }}</pre>
-                                </details>
-                                {% if reasoning_analysis_enabled and perf.best_reasoning_analysis %}
-                                    {% set ra = perf.best_reasoning_analysis %}
-                                    <details style="margin-top:5px;">
-                                        <summary><strong>🧠 Reasoning Analysis</strong></summary>
-                                        <div style="font-size:0.8em; margin-top:8px; color:#444;">
-                                            <b>Best repetition, the same one shown above.</b><br>
-                                            Alt paths <b>{{ (ra.alt_path | string) | measured(ra.alt_path) }}</b> &nbsp;|
-                                            Self-corrections <b>{{ (ra.autocorrect | string) | measured(ra.autocorrect) }}</b> &nbsp;|
-                                            Alignment <b>{{ (ra.alignment_score ~ "/10") | measured(ra.alignment_score) }}</b>
-                                            {% if ra.trace_response_drift >= 0 %}&nbsp;| Trace/response similarity <b>{{ "{:.2f}".format(ra.trace_response_drift) }}</b>{% endif %}
-                                            &nbsp;| Density <b>{{ ("{:.2f}".format(ra.density)) | measured(ra.density) }}</b>
-                                            &nbsp;| Repetition rate <b>{{ ("{:.0f}%".format(ra.repetition_rate * 100)) | measured(ra.repetition_rate) }}</b>
-                                            <br><br>
-                                            {% for dim in reasoning_dimensions %}
-                                                {% set cov = ra.coverage(dim.name) %}
-                                                <div class="dim-row" title="{{ dim.definition }}">
-                                                    <span class="dim-name">{{ dim.name }}</span>
-                                                    <span class="dim-track">{% if cov >= 0 %}<span class="dim-fill" style="width:{{ (cov * 100) | round(1) }}%; background:{{ dim.color }};"></span>{% endif %}</span>
-                                                    <span class="dim-val">{{ ("{:.0f}%".format(cov * 100)) | measured(cov) }}</span>
-                                                </div>
-                                            {% endfor %}
-                                            <div class="reasoning-legend" style="margin:6px 0;">
-                                                {% for dim in reasoning_dimensions %}<span style="color:{{ dim.color }};">{{ dim.name }}</span>{% endfor %}
-                                            </div>
-                                            <div class="density-note">
-                                                {{ ra.units | length }} units
-                                                &nbsp;|&nbsp; ⑂ alternative &nbsp; &#8634; self-correction &nbsp; &#9888; contradicted by the response
-                                            </div>
-                                            <div class="trace-view">{% for seg in build_trace_segments(perf) %}{% if seg.unit_id %}<span class="trace-unit" style="background:{{ seg.background }};" title="[{{ seg.unit_id }}] {{ seg.title }}">{{ seg.text }}</span>{% if seg.markers %}<span class="trace-marker">{{ seg.markers }}</span>{% endif %}{% else %}{{ seg.text }}{% endif %}{% endfor %}</div>
-                                        </div>
-                                    </details>
+                                {{ repetition_block("Best response", perf.best, open=true) }}
+                                {% if perf.worst %}
+                                {{ repetition_block("Worst response", perf.worst) }}
+                                {% elif perf.worst_note %}
+                                <div class="density-note">{{ perf.worst_note }}</div>
                                 {% endif %}
                             {% else %}
                                 <div style="font-size:0.75em;color:#888;margin-bottom:5px">🪙 0 &plusmn; 0 tokens (💭 0 &plusmn; 0) | ⏱️ 0.00s &plusmn; 0.00s</div>
@@ -249,17 +271,7 @@
                                         <span style="font-size:0.8em">Global</span>
                                     </div>
                                 </div>
-                                <details>
-                                    <summary><strong>Evaluation Reasons</strong></summary>
-                                    <div style="font-size:0.8em;color:#666; margin-top:5px;">
-                                        <b>Task:</b> <i></i><br><br>
-                                        <b>Global:</b> <i></i>
-                                    </div>
-                                </details>
-                                <details style="margin-top:5px;">
-                                    <summary><strong>Best Model Response</strong></summary>
-                                    <pre style="margin-top:10px;"></pre>
-                                </details>
+                                <div class="density-note">No response recorded.</div>
                             {% endif %}
                         </td>
                     {% endfor %}

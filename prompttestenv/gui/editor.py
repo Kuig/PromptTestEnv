@@ -1137,8 +1137,9 @@ with tab_judge:
         st.radio(
             "Reasoning analysis scope", REASONING_SCOPES,
             index=REASONING_SCOPES.index(scope), horizontal=True, key=_skey("jc:scope"),
-            help="'best' analyses only the highest-scoring repetition of each "
-                 "candidate x test, costing `repetitions` times less than 'all'.",
+            help="'best' and 'worst' analyse only the highest- or the lowest-scoring "
+                 "repetition of each candidate x test, costing `repetitions` times less "
+                 "than 'all'. 'best+worst' analyses both and reports two profiles.",
         )
         st.caption(
             "🔓 Changing this never outdates a stored response or score."

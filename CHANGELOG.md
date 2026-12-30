@@ -57,9 +57,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--redo-changed` and `--keep-changed` on `run` (`on_change` in the library and
   in `prompttest_run_project`, a menu in the GUI), for stored results whose
   settings changed: redo only those, or declare them still valid.
+- The worst response beside the best one, in the HTML and JSON reports. It is
+  the lowest-scoring repetition, leaving out timeouts and provider errors, and
+  each of the two now has its own scores, reasons, response and reasoning trace.
+  `render` adds it to existing runs without any LLM call.
+- `"worst"` and `"best+worst"` for `reasoning_analysis`. The second reports two
+  profiles per candidate, to compare how a model reasons when it does best and
+  when it does worst. Also in the project editor.
 
 ### Changed
 
+- **Breaking:** in the JSON report, `reasoning_profile` is now
+  `reasoning_profiles`, with one entry per profile (`best`, `worst` or `all`).
+  `worst` is new, and `best` also carries `rep`, `score` and `global_score`
+  (`schema_version` 2.0).
+- Reasoning profiles average only the repetitions the current
+  `reasoning_analysis` covers. Going from `"all"` to `"best"` used to keep
+  averaging every analysis in the log, under a label that said otherwise.
 - Resuming is decided step by step instead of by one hash of the whole project.
   Every stored response, score and verdict records what it depends on, so:
   - a new candidate, test or repetition runs without touching the rest;

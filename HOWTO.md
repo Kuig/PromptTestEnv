@@ -63,7 +63,7 @@ This is the core engine configuration file. It dictates how the framework behave
 - `pass_media_to_judge` *(boolean)*: If `true`, every file attached in the test case is also sent to the judge as "ground truth" context, preceded by a system note naming them. It is a project-wide switch, and it only reaches the `llm-judge` evaluators: `similarity` and `assert` score the response text alone by design.
 - `group_verdicts` *(boolean)*: If `true`, the framework will generate specific verdicts for each `group` defined in `test_cases.json`, plus a global overview.
 - `write_verdict` *(boolean)*: If `false`, reports carry charts and tables only and no verdict judge is called (default: `true`). `--verdict` and `--no-verdict` override it for one command, see [section 3](#reports-without-a-verdict). Changing it outdates nothing.
-- `reasoning_analysis` *(string)*: How much of the run the reasoning-analysis phase covers: `"none"`, `"best"` or `"all"`. See section E below.
+- `reasoning_analysis` *(string)*: How much of the run the reasoning-analysis phase covers: `"none"`, `"best"`, `"worst"`, `"best+worst"` or `"all"`. See section E below.
 
 **`test_judge` Options:**
 *Configures the LLM that scores individual responses.*
@@ -120,13 +120,17 @@ The setting chooses how much of the run gets measured, because the cost scales w
 |---|---|---|
 | `"none"` | nothing. The phase does not run. | zero |
 | `"best"` | the highest-scoring repetition of each candidate x test case | 1 trace per test case |
+| `"worst"` | the lowest-scoring repetition of each candidate x test case | 1 trace per test case |
+| `"best+worst"` | both of them, reported as two separate profiles | up to 2 traces per test case |
 | `"all"` | every repetition of every test case | `repetitions` traces per test case |
 
-`"best"` is the recommended starting point once you want the profile at all: it measures exactly the repetition whose trace the report draws anyway, so nothing on screen is lost, at a fifth of the calls under the default `repetitions: 5`. A scaffolded project starts with `"none"`, since not every benchmark involves thinking-enabled candidates, so switch it on explicitly when it does.
+`"best"` is the recommended starting point once you want the profile at all: it measures one of the two repetitions the report shows, at a fifth of the calls under the default `repetitions: 5`. A scaffolded project starts with `"none"`, since not every benchmark involves thinking-enabled candidates, so switch it on explicitly when it does.
 
-Be aware of what `"best"` changes, though: the profile then describes how a model reasons **when it succeeds**, not how it reasons on a typical run. That is a legitimate question to ask, but it is a different one, so the report and the verdict payload both state which scope produced the figures, and figures from the two scopes must not be compared. Use `"all"` when you want the unfiltered picture, or when repetitions disagree with each other and you want to know why.
+Be aware of what `"best"` changes, though: the profile then describes how a model reasons **when it succeeds**, not how it reasons on a typical run. That is a legitimate question to ask, but it is a different one, so the report and the verdict payload both state which scope produced the figures, and figures from different scopes must not be compared. `"worst"` is the opposite question, and `"best+worst"` asks both, to see whether a model reasons differently when it fails. Use `"all"` when you want the unfiltered picture, or when repetitions disagree with each other and you want to know why.
 
-Switching scope is free and never wastes work. Analyses already in `progress.jsonl` are kept, so narrowing from `"all"` to `"best"` throws nothing away, and widening later analyses only the repetitions that are missing.
+The worst repetition is chosen by the same rules as the [worst response](#reading-the-report), among the repetitions that have a trace. A test case where no repetition scored lower than the others, or with a single repetition, counts the same trace in both profiles and pays for it once. The two profiles therefore cover the same test cases, and a gap between them is about the reasoning, not about which test cases had uneven results.
+
+Switching scope is free and never wastes work. Analyses already in `progress.jsonl` are kept, so narrowing from `"all"` to `"best"` throws nothing away, and widening later analyses only the repetitions that are missing. The profiles average only the repetitions the current scope covers, whatever else the log holds.
 
 Analysis is silently skipped for candidates that produce no reasoning output.
 
@@ -191,7 +195,7 @@ The two are different statistics and will not generally agree. They coincide onl
 
 Per trace analysed: 3 scoring calls plus 1 metrics call in `split` mode, or 2 calls in `joint` mode. The judge only ever returns a short list of numbers, never a copy of the trace, so the expensive output tokens stay near zero however long the trace is.
 
-How many traces that is comes from the scope above: one per candidate x test case under `"best"`, or one per candidate x test case x repetition under `"all"`.
+How many traces that is comes from the scope above: one per candidate x test case under `"best"` or `"worst"`, up to two under `"best+worst"`, or one per candidate x test case x repetition under `"all"`.
 
 Because it reads traces that generation already stored, this phase is **re-runnable on its own**:
 
@@ -203,7 +207,15 @@ Retuning the schema costs only these calls, never a re-run of the candidates: no
 
 #### Reading the report
 
-Each candidate gets one horizontal bar per dimension, plus the density figure, the cost in thinking tokens per point of score, and the scope the figures were measured under with the number of traces behind them. Under each test case, the **full trace is shown colour-coded in place**: every sentence is tinted by its dominant dimension, shaded by intensity, with all three scores on hover. Sentences cited as evidence carry a marker for an alternative, a self-correction, or a conclusion the response contradicted. Because the units are offsets, what you see is the trace itself, and you can check the analysis against the actual words.
+Each test case shows two repetitions of every candidate, each with its scores, the judge's reasons, the response and its trace: the **best response**, the one with the highest task score, and the **worst response**, the one with the lowest. The earliest repetition wins a tie. The worst one follows a few more rules:
+
+- It must score below the best one. When every repetition has the same score, a note says so instead.
+- A timeout, a provider error or a repetition with no score is never the worst: none of them is an answer to look at.
+- An empty response counts like any other when the model returned a reasoning trace, which is what running out of context while thinking looks like. Without a trace it is shown only when nothing else scored below the best.
+
+The verdict judge does not receive the worst responses: it reads the scores and the notes on the best one.
+
+With the reasoning analysis on, each candidate gets one horizontal bar per dimension, plus the density figure, the cost in thinking tokens per point of score, and the scope the figures were measured under with the number of traces behind them. With `"best+worst"` there are two such blocks, one per profile. Inside each shown repetition whose trace was analysed, the **full trace is shown colour-coded in place**: every sentence is tinted by its dominant dimension, shaded by intensity, with all three scores on hover. Sentences cited as evidence carry a marker for an alternative, a self-correction, or a conclusion the response contradicted. Because the units are offsets, what you see is the trace itself, and you can check the analysis against the actual words.
 
 > [!WARNING]
 > **Some providers do not give you the raw chain of thought.** Google returns a *summary* the model writes about its own thinking, typically around half the length its billed thinking tokens imply, and so does Anthropic from Claude 4 on, while Ollama and the OpenAI-compatible providers return the raw transcript. The report flags a summarised trace and withholds absolute token attribution for it. Trace length, composition and self-correction counts partly reflect the summariser, so do not rank a summarised trace against a raw one on those figures.
@@ -321,8 +333,11 @@ Two conventions will bite you if you do not know them:
 - **`0.0` is a real measurement** in the coverages and rates: a trace really can
   spend none of itself on a dimension. Do not fold it in with `-1`.
 
-The export carries the best-scoring repetition's response and trace, the same
-one the HTML report shows. The other repetitions' texts stay in
+The export carries the `best` and the `worst` repetition, the same ones the HTML
+report shows, with response, scores and trace. `worst` is `null` when there is
+none (see [Reading the report](#reading-the-report)). `reasoning_profiles` holds
+one profile per set of repetitions the scope covers, `best`, `worst` or `all`,
+and is empty when nothing was analysed. The other repetitions' texts stay in
 `progress.jsonl`; their scores, token counts and timings are all in the export.
 
 `frontiers` carries every efficiency-frontier panel the HTML draws (see

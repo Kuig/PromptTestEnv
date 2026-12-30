@@ -15,13 +15,19 @@ JUDGE_TYPE_SIMILARITY = "similarity"
 JUDGE_TYPE_ASSERT = "assert"
 GLOBAL_MODE_NONE = "none"
 
-# How much of a run the reasoning-analysis phase covers. "best" analyses only
-# the highest-scoring repetition of each candidate x test, which is the one the
-# report shows the trace for, and costs `repetitions` times less than "all".
+# How much of a run the reasoning-analysis phase covers, cheapest first. "best"
+# and "worst" analyse one repetition of each candidate x test, the ones the
+# report shows, and cost `repetitions` times less than "all". "best+worst"
+# measures both and keeps them as two separate profiles.
 REASONING_SCOPE_NONE = "none"
 REASONING_SCOPE_BEST = "best"
+REASONING_SCOPE_WORST = "worst"
+REASONING_SCOPE_BEST_WORST = "best+worst"
 REASONING_SCOPE_ALL = "all"
-REASONING_SCOPES = (REASONING_SCOPE_NONE, REASONING_SCOPE_BEST, REASONING_SCOPE_ALL)
+REASONING_SCOPES = (
+    REASONING_SCOPE_NONE, REASONING_SCOPE_BEST, REASONING_SCOPE_WORST,
+    REASONING_SCOPE_BEST_WORST, REASONING_SCOPE_ALL,
+)
 
 # The report formats every entry point offers. "md" is the verdict alone, "json"
 # the machine-readable twin of the HTML (see report.schema.json), "winner_only"
@@ -223,24 +229,52 @@ class GenerationOutcome:
 
 
 @dataclass
+class ShownRepetition:
+    """One repetition as the reports show it: the response and all that is about it.
+
+    Everything here belongs to the same repetition, so a trace can never end up
+    beside a response it did not produce. ``rep`` counts from 0 like the log and
+    is -1 when there is no repetition to show; the scores use the usual -1.
+    """
+
+    rep: int = -1
+    score: float = -1
+    global_score: float = -1
+    output: str = ""
+    reason: str = ""
+    global_reason: str = ""
+    # Filled by analysis.attach_reasoning, only when this trace was analysed.
+    reasoning_text: str = ""
+    reasoning_analysis: ReasoningStats | None = None
+    # True when the response is blank but the model did return a trace, which
+    # is what running out of context while thinking looks like.
+    only_reasoning: bool = False
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether the response has no text at all."""
+        return not self.output.strip()
+
+
+@dataclass
 class CandidatePerformance:
     scores: list[float] = field(default_factory=list)
     global_scores: list[float] = field(default_factory=list)
     tokens: list[int] = field(default_factory=list)
     reasoning_tokens: list[int] = field(default_factory=list)
     times: list[float] = field(default_factory=list)
-    reasoning_analyses: list[dict] = field(default_factory=list)
+    # The analyses behind each reasoning profile, keyed by the repetitions it
+    # describes: "best", "worst" or "all". "best+worst" fills two.
+    reasoning_profiles: dict[str, list[dict]] = field(default_factory=dict)
     # Repetitions the model declined to answer. A count rather than a list:
     # nothing is averaged over it, and the report shows it as a plain number.
     refusals: int = 0
 
-    best_output: str = ""
-    best_reason: str = ""
-    best_global_reason: str = ""
-    # Captured alongside best_output so the report shows the trace and the
-    # analysis of the SAME repetition it shows the response for.
-    best_reasoning_text: str = ""
-    best_reasoning_analysis: ReasoningStats | None = None
+    # Chosen by analysis.attach_best_and_worst. worst is None when no
+    # repetition did worse than the best one, and worst_note then says why.
+    best: ShownRepetition = field(default_factory=ShownRepetition)
+    worst: ShownRepetition | None = None
+    worst_note: str = ""
 
     @property
     def score_mean(self) -> float: return calculate_stats(self.scores, default_val=-1.0)[0]
@@ -385,10 +419,9 @@ def apply_eval_event(cand_perf: CandidatePerformance, event: dict) -> None:
     ``event`` is anything shaped like an "eval" progress.jsonl line (score,
     global_score): works for a stored eval event and for
     evaluate_with_judge()'s raw return dict alike, both of which carry these
-    two keys. Deliberately does not touch best_output/best_reason/
-    best_global_reason: which repetition is "best" is analysis.attach_best's
-    job alone, applied once over the whole log rather than chased
-    incrementally here.
+    two keys. Deliberately does not touch best/worst: which repetitions those
+    are is analysis.attach_best_and_worst's job alone, applied once over the
+    whole log rather than chased incrementally here.
 
     Args:
         cand_perf: The record to append this repetition's scores to.
@@ -434,7 +467,8 @@ def pool_by_candidate(
             agg.reasoning_tokens.extend(perf.reasoning_tokens)
             # Without this the reasoning profile cannot reach the pooled view
             # at all, which is why the verdict's OVERALL AGGREGATE had none.
-            agg.reasoning_analyses.extend(perf.reasoning_analyses)
+            for label, analyses in perf.reasoning_profiles.items():
+                agg.reasoning_profiles.setdefault(label, []).extend(analyses)
             agg.refusals += perf.refusals
         pooled[cand.name] = agg
     return pooled

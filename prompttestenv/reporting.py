@@ -12,6 +12,7 @@ from prompttestenv.models import (
     REASONING_DIMENSIONS,
     Candidate,
     CandidatePerformance,
+    ShownRepetition,
     calculate_stats,
     parse_grouped_verdict,
     pool_by_candidate,
@@ -81,7 +82,7 @@ def _tint(hex_color: str, ratio: float) -> str:
     return f"rgba({red}, {green}, {blue}, {alpha})"
 
 
-def build_trace_segments(perf: CandidatePerformance) -> list[dict]:
+def build_trace_segments(shown: ShownRepetition) -> list[dict]:
     """Turn a scored trace into renderable, colour-coded spans.
 
     The report shows the whole trace tinted in place rather than four buckets of
@@ -90,8 +91,7 @@ def build_trace_segments(perf: CandidatePerformance) -> list[dict]:
     segmentation could not offer.
 
     Args:
-        perf: Candidate performance holding best_reasoning_text and
-            best_reasoning_analysis.
+        shown: The repetition holding reasoning_text and reasoning_analysis.
 
     Returns:
         Ordered list of span dicts. Gap spans (whitespace between units) carry
@@ -106,8 +106,8 @@ def build_trace_segments(perf: CandidatePerformance) -> list[dict]:
     transparent (its ``ratio <= 0`` branch) rather than as a coloured "scored
     zero" — only the tooltip needs render_measured to say so explicitly.
     """
-    analysis = perf.best_reasoning_analysis
-    text = perf.best_reasoning_text
+    analysis = shown.reasoning_analysis
+    text = shown.reasoning_text
     if analysis is None or not text or not analysis.units:
         return []
 
@@ -379,7 +379,10 @@ def generate_html_report(
     frontier_clusters_html = render_panels_grid(frontiers.clusters) if frontiers.clusters else ""
 
     reasoning_stats = {
-        name: aggregate_reasoning_stats(perf.reasoning_analyses)
+        name: {
+            label: aggregate_reasoning_stats(analyses)
+            for label, analyses in perf.reasoning_profiles.items()
+        }
         for name, perf in stats.items()
     }
 

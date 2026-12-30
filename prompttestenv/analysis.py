@@ -12,17 +12,29 @@ inside the ``"eval"`` records, which is what makes them independently resumable.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 
 import prompttestenv.logger as logger
 from prompttestenv.api import is_local_provider, preload_model_for_run
 from prompttestenv.models import (
+    REASONING_SCOPE_ALL,
     REASONING_SCOPE_BEST,
+    REASONING_SCOPE_BEST_WORST,
+    REASONING_SCOPE_NONE,
+    REASONING_SCOPE_WORST,
     JudgeConfig,
     ReasoningStats,
+    ShownRepetition,
     TestCaseResult,
 )
-from prompttestenv.progress import ProgressState, RunKey, append_event
+from prompttestenv.progress import ProgressState, RunKey, append_event, is_failed_gen
 from prompttestenv.reasoning import analyze_reasoning
+
+_SCOPE_LOG_TEXT = {
+    REASONING_SCOPE_BEST: "the highest-scoring repetition",
+    REASONING_SCOPE_WORST: "the lowest-scoring repetition",
+    REASONING_SCOPE_BEST_WORST: "the highest- and the lowest-scoring repetition",
+}
 
 
 def _best_key(
@@ -31,16 +43,10 @@ def _best_key(
 ) -> RunKey:
     """Pick the highest-scoring repetition out of one candidate x test group.
 
-    Sole definition of "best" in the codebase. Three different questions get
-    asked of it, each over its own key set: keys_to_analyze asks it over
-    traced keys only, to decide what is worth spending a judge call on;
-    attach_best asks it over every repetition, to decide which response the
-    report shows; attach_reasoning asks it twice, once unrestricted to find
-    the same winner attach_best found and once over traced keys, so it can
-    tell whether the winner it needs to show a trace for actually has one.
-    The function itself never changes: only the key set each caller narrows
-    it to differs, and that is where the three used to disagree before they
-    all routed through here.
+    Sole definition of "best" in the codebase. Two questions get asked of it,
+    each over its own key set: attach_best_and_worst asks it over every
+    repetition, to decide which response the report shows; _scope_keys asks it
+    over traced keys only, to decide what is worth spending a judge call on.
 
     A repetition whose evaluation is missing or failed scores -1 and therefore
     loses to any evaluated one; ties go to the earliest repetition, so the
@@ -53,52 +59,176 @@ def _best_key(
     Returns:
         The winning key.
     """
-    return max(keys, key=lambda k: (eval_events.get(k, {}).get("score", -1), -k[2]))
+    return max(keys, key=lambda k: (_score(k, eval_events), -k[2]))
 
 
-def attach_best(
+def _worst_key(
+    keys: list[RunKey],
+    eval_events: dict[RunKey, dict],
+    gen_events: dict[RunKey, dict],
+) -> RunKey | None:
+    """Pick the lowest-scoring repetition out of one candidate x test group.
+
+    Sole definition of "worst", asked over the same two key sets as _best_key.
+    It must score below the best one, so a tie has no worst. Two kinds of
+    repetition never qualify: one with no measured score, and a timeout or
+    provider error, which holds no answer of the model. A blank response with a
+    trace is an answer (a model that ran out of context while thinking); one
+    without a trace is picked only when nothing else scored below the best.
+
+    Args:
+        keys: Non-empty list of (candidate, test_id, repetition) keys.
+        eval_events: Eval events keyed the same way.
+        gen_events: Generation events keyed the same way.
+
+    Returns:
+        The worst key, the earliest one on a tie, or None when there is none.
+    """
+    lower = [
+        k for k in _scored_below_best(keys, eval_events) if not is_failed_gen(gen_events[k])
+    ]
+    with_content = [
+        k for k in lower
+        if _text(gen_events[k], "output") or _text(gen_events[k], "reasoning_text")
+    ]
+    pool = with_content or lower
+    if not pool:
+        return None
+    return min(pool, key=lambda k: (_score(k, eval_events), k[2]))
+
+
+def _scored_below_best(keys: list[RunKey], eval_events: dict[RunKey, dict]) -> list[RunKey]:
+    """The keys with a measured score lower than the best one's."""
+    top = _score(_best_key(keys, eval_events), eval_events)
+    return [k for k in keys if 0 <= _score(k, eval_events) < top]
+
+
+def _score(key: RunKey, eval_events: dict[RunKey, dict]) -> float:
+    """A repetition's task score, -1 when it was not evaluated."""
+    return eval_events.get(key, {}).get("score", -1)
+
+
+def _text(event: dict, name: str) -> str:
+    """A text field of an event without surrounding blanks, "" when absent or null."""
+    return (event.get(name) or "").strip()
+
+
+def _by_group(keys: Iterable[RunKey]) -> dict[tuple[str, str], list[RunKey]]:
+    """Split keys by (candidate, test_id), keeping their order."""
+    groups: dict[tuple[str, str], list[RunKey]] = {}
+    for key in keys:
+        groups.setdefault((key[0], key[1]), []).append(key)
+    return groups
+
+
+def attach_best_and_worst(
     results: list[TestCaseResult],
     eval_events: dict[RunKey, dict],
     gen_events: dict[RunKey, dict],
 ) -> None:
-    """Populate best_output/best_reason/best_global_reason in place.
+    """Populate best, worst and worst_note in place.
 
-    The single computation of "which repetition wins" that touches the
-    response: generation.py and evaluator.py used to each track it
-    incrementally, with their own strict `>` comparison, and runner.py's
-    render_from_progress carried a third, textually duplicated copy. All
-    three are gone; this is the only one left, applied in one pass after
-    every event for the run is loaded rather than chased one event at a time.
+    The single computation of "which repetitions does the report show", in one
+    pass after every event for the run is loaded rather than chased one event
+    at a time.
 
     Runs over every repetition gen_events holds for a (candidate, test) pair,
-    never a subset: restricting the candidate set is exactly the bug this
-    replaces (see attach_reasoning, which restricts on purpose for a
-    different reason and has to cross-check its own pick against this one).
+    traced or not: the choice is about the response, and attach_reasoning then
+    adds the trace of whatever was chosen here.
 
-    A repetition whose evaluation failed scores -1 like any other missing
-    score, so when every repetition in a group failed, best_output still
-    becomes that group's actual (deterministically earliest-rep) response
-    text rather than staying blank: the -1/"not measured" score already
-    rendered beside it says the evaluation failed, so the text is never
-    mistaken for a real result, and there is no second, silent way for a
-    failure to go undisplayed.
+    When every evaluation in a group failed, best is still that group's
+    earliest response rather than blank: the -1/"not measured" score rendered
+    beside it says the evaluation failed, so the text is never mistaken for a
+    real result and the failure does not go undisplayed.
 
     Args:
         results: Test case results to populate.
         eval_events: Eval events keyed by (candidate, test_id, repetition).
         gen_events: Generation events keyed the same way.
     """
+    groups = _by_group(gen_events)
     for row in results:
         for cand_id, perf in row.candidates_perf.items():
-            keys = [k for k in gen_events if k[0] == cand_id and k[1] == row.test_id]
+            keys = groups.get((cand_id, row.test_id))
             if not keys:
                 continue
-            best_key = _best_key(keys, eval_events)
-            gen_event = gen_events[best_key]
-            eval_event = eval_events.get(best_key, {})
-            perf.best_output = gen_event.get("output", "")
-            perf.best_reason = eval_event.get("reason", "")
-            perf.best_global_reason = eval_event.get("g_reason", "")
+            perf.best = _shown(_best_key(keys, eval_events), eval_events, gen_events)
+            worst_key = _worst_key(keys, eval_events, gen_events)
+            if worst_key is None:
+                perf.worst = None
+                perf.worst_note = _no_worst_note(keys, eval_events)
+            else:
+                perf.worst = _shown(worst_key, eval_events, gen_events)
+                perf.worst_note = ""
+
+
+def _shown(
+    key: RunKey, eval_events: dict[RunKey, dict], gen_events: dict[RunKey, dict],
+) -> ShownRepetition:
+    """Collect one repetition's response and evaluation, without its trace."""
+    gen_event = gen_events[key]
+    eval_event = eval_events.get(key, {})
+    return ShownRepetition(
+        rep=key[2],
+        score=eval_event.get("score", -1),
+        global_score=eval_event.get("global_score", -1),
+        output=gen_event.get("output") or "",
+        reason=eval_event.get("reason", ""),
+        global_reason=eval_event.get("g_reason", ""),
+        only_reasoning=not _text(gen_event, "output") and bool(_text(gen_event, "reasoning_text")),
+    )
+
+
+def _no_worst_note(keys: list[RunKey], eval_events: dict[RunKey, dict]) -> str:
+    """Say why a group has no worst repetition, "" when there was nothing to compare."""
+    if _scored_below_best(keys, eval_events):
+        return "No worst response: the lower-scoring repetitions are timeouts or provider errors."
+    measured = [score for score in (_score(k, eval_events) for k in keys) if score >= 0]
+    if len(measured) > 1:
+        return f"No worst response: every scored repetition has the same task score ({measured[0]:g})."
+    return ""
+
+
+def _scope_keys(
+    gen_events: dict[RunKey, dict],
+    eval_events: dict[RunKey, dict],
+    scope: str,
+) -> dict[str, list[RunKey]]:
+    """Apply a reasoning_analysis scope: which traces belong to which profile.
+
+    The single place the scope is applied, both to decide what to analyse and
+    to decide which stored analyses a profile averages, so the figures always
+    describe what their label says.
+
+    A test with no distinct worst repetition contributes its best one to the
+    worst profile too. Both profiles then cover the same tests, and a gap
+    between them is about the reasoning rather than about which tests happen to
+    have uneven results.
+
+    Args:
+        gen_events: Generation events, the source of the traces.
+        eval_events: Eval events keyed the same way.
+        scope: One of REASONING_SCOPES.
+
+    Returns:
+        Profile label ("best", "worst" or "all") to sorted keys. The same key
+        can sit under two labels. Empty when the scope is "none".
+    """
+    if scope == REASONING_SCOPE_NONE:
+        return {}
+    traced = [key for key, event in gen_events.items() if _text(event, "reasoning_text")]
+    if scope == REASONING_SCOPE_ALL:
+        return {REASONING_SCOPE_ALL: sorted(traced)}
+
+    groups = _by_group(traced).values()
+    selected = {}
+    if scope in (REASONING_SCOPE_BEST, REASONING_SCOPE_BEST_WORST):
+        selected[REASONING_SCOPE_BEST] = sorted(_best_key(g, eval_events) for g in groups)
+    if scope in (REASONING_SCOPE_WORST, REASONING_SCOPE_BEST_WORST):
+        selected[REASONING_SCOPE_WORST] = sorted(
+            _worst_key(g, eval_events, gen_events) or _best_key(g, eval_events) for g in groups
+        )
+    return selected
 
 
 def keys_to_analyze(
@@ -111,7 +241,7 @@ def keys_to_analyze(
 
     Args:
         progress_state: ProgressState snapshot holding gen, eval and reasoning events.
-        scope: REASONING_SCOPE_BEST or REASONING_SCOPE_ALL.
+        scope: One of REASONING_SCOPES.
         force_reanalyze: If True, include traces that already have an analysis.
         force_keys: Keys whose trace was regenerated in this run, so any
             analysis already stored for them describes text that no longer
@@ -122,25 +252,12 @@ def keys_to_analyze(
             generation.py rather than here.
 
     Returns:
-        Keys into progress_state.gen_events, in a stable order.
+        Keys into progress_state.gen_events, in a stable order, each one once.
     """
-    with_trace = [
-        key
-        for key, event in progress_state.gen_events.items()
-        if (event.get("reasoning_text") or "").strip()
-    ]
-
-    if scope == REASONING_SCOPE_BEST:
-        by_group: dict[tuple[str, str], list[RunKey]] = {}
-        for key in with_trace:
-            by_group.setdefault((key[0], key[1]), []).append(key)
-        with_trace = [
-            _best_key(group, progress_state.eval_events) for group in by_group.values()
-        ]
-
+    selected = _scope_keys(progress_state.gen_events, progress_state.eval_events, scope)
     return [
         key
-        for key in sorted(with_trace)
+        for key in sorted({key for keys in selected.values() for key in keys})
         if force_reanalyze
         or key in force_keys
         or key not in progress_state.reasoning_events
@@ -159,11 +276,10 @@ def run_analysis_phase(
     """Analyze the stored reasoning traces that have no analysis yet.
 
     Which traces those are depends on judge_config.reasoning_analysis: "all"
-    covers every repetition, "best" only the highest-scoring one per test, which
-    costs `repetitions` times less and is the repetition the report draws the
-    trace for anyway. Analyses already in the log are kept and reused either
-    way, so narrowing the scope never discards work already paid for, and
-    widening it later fills in only what is missing.
+    covers every repetition, "best" and "worst" one per test, "best+worst" at
+    most two, the repetitions the report shows. Analyses already in the log are
+    kept and reused either way, so narrowing the scope never discards work
+    already paid for, and widening it later fills in only what is missing.
 
     Args:
         results: Test case results, used to recover each test's prompt and
@@ -194,10 +310,8 @@ def run_analysis_phase(
         (key, progress_state.gen_events[key])
         for key in keys_to_analyze(progress_state, scope, force_reanalyze, force_keys)
     ]
-    if scope == REASONING_SCOPE_BEST:
-        logger.log_info(
-            "Scope 'best': analyzing only the highest-scoring repetition of each test."
-        )
+    if scope in _SCOPE_LOG_TEXT:
+        logger.log_info(f"Scope '{scope}': analyzing only {_SCOPE_LOG_TEXT[scope]} of each test.")
     if not pending:
         logger.log_info("No reasoning traces to analyze.")
         return analyzed
@@ -260,52 +374,41 @@ def attach_reasoning(
     reasoning_events: dict[RunKey, dict],
     eval_events: dict[RunKey, dict],
     gen_events: dict[RunKey, dict],
+    scope: str,
 ) -> None:
     """Populate the reasoning fields of every CandidatePerformance in place.
 
-    The per-repetition analyses feed the aggregates, while ``best_reasoning_*``
-    captures the repetition the report already shows the response for, so the
-    trace on screen belongs to the response next to it — never a different,
-    lower-scoring repetition's trace borrowed because it happened to have one.
+    The profiles average only the analyses the current scope covers. The log
+    may hold more, left over from a wider scope, and averaging those in would
+    make the figures disagree with the scope the report states.
 
-    Call attach_best first: it decides which repetition wins over the full,
-    unrestricted set of what was generated, and this function must agree with
-    that same winner rather than re-deriving its own answer over a narrower
-    set. The two used to disagree, silently, whenever the true winner had no
-    trace at all.
+    The traces shown are a different matter: they belong to the repetitions
+    attach_best_and_worst already chose, so call that first. Each one appears
+    whenever its analysis exists, in scope or not, and a repetition without one
+    shows no trace rather than borrowing another's.
 
     Args:
         results: Test case results to populate.
         reasoning_events: Reasoning events keyed by (candidate, test_id, repetition).
-        eval_events: Eval events, used to identify each candidate's best repetition.
+        eval_events: Eval events, used to apply the scope.
         gen_events: Generation events, used to recover the trace text itself.
+        scope: One of REASONING_SCOPES, the project's reasoning_analysis.
     """
+    selected = {
+        label: _by_group(key for key in keys if key in reasoning_events)
+        for label, keys in _scope_keys(gen_events, eval_events, scope).items()
+    }
     for row in results:
         for cand_id, perf in row.candidates_perf.items():
-            perf.reasoning_analyses = []
-            perf.best_reasoning_text = ""
-            perf.best_reasoning_analysis = None
-
-            traced_keys = sorted(
-                (k for k in reasoning_events if k[0] == cand_id and k[1] == row.test_id),
-                key=lambda k: k[2],
-            )
-            if not traced_keys:
-                continue
-            perf.reasoning_analyses = [reasoning_events[k] for k in traced_keys]
-
-            # The winner over EVERY repetition, traced or not — the same set
-            # attach_best resolves its own pick from. Restricting to
-            # traced_keys here (as this used to do) picks a different,
-            # lower-scoring repetition whenever the actual winner has no
-            # trace, and shows its analysis next to a response it does not
-            # belong to.
-            all_keys = [k for k in gen_events if k[0] == cand_id and k[1] == row.test_id]
-            overall_best_key = _best_key(all_keys, eval_events) if all_keys else None
-            if overall_best_key not in reasoning_events:
-                # The winning repetition has no trace. No trace shown beats a
-                # trace shown for the wrong repetition.
-                continue
-
-            perf.best_reasoning_analysis = ReasoningStats.from_dict(reasoning_events[overall_best_key])
-            perf.best_reasoning_text = gen_events.get(overall_best_key, {}).get("reasoning_text", "")
+            perf.reasoning_profiles = {
+                label: [reasoning_events[key] for key in groups[(cand_id, row.test_id)]]
+                for label, groups in selected.items()
+                if (cand_id, row.test_id) in groups
+            }
+            for shown in (perf.best, perf.worst):
+                if shown is None:
+                    continue
+                key = RunKey(cand_id, row.test_id, shown.rep)
+                if key in reasoning_events:
+                    shown.reasoning_analysis = ReasoningStats.from_dict(reasoning_events[key])
+                    shown.reasoning_text = gen_events.get(key, {}).get("reasoning_text", "")

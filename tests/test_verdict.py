@@ -13,12 +13,14 @@ from prompttestenv.models import (
     REASONING_DIMENSIONS,
     REASONING_SCOPE_ALL,
     REASONING_SCOPE_BEST,
+    REASONING_SCOPE_BEST_WORST,
     REASONING_SCOPE_NONE,
     Candidate,
     CandidatePerformance,
     GlobalCriteria,
     JudgeConfig,
     ReasoningStats,
+    ShownRepetition,
     TestCaseResult,
 )
 from prompttestenv.config import get_app_config
@@ -100,7 +102,7 @@ class _SummaryFixture:
             perf.times.append(1.5)
             perf.tokens.append(100)
             perf.reasoning_tokens.append(200)
-            perf.best_reason = "Solid answer."
+            perf.best.reason = "Solid answer."
             row.candidates_perf[cand.name] = perf
         return row
 
@@ -358,7 +360,7 @@ class TestAggregateReasoningProfile(_SummaryFixture, unittest.TestCase):
     def _row_with_analyses(self, **overrides) -> TestCaseResult:
         row = self._row()
         for perf in row.candidates_perf.values():
-            perf.reasoning_analyses.append(_reasoning_analysis(**overrides))
+            perf.reasoning_profiles.setdefault("all", []).append(_reasoning_analysis(**overrides))
         return row
 
     def test_profile_table_is_absent_when_analysis_is_disabled(self):
@@ -387,6 +389,37 @@ class TestAggregateReasoningProfile(_SummaryFixture, unittest.TestCase):
             [self._row_with_analyses()], reasoning_analysis=REASONING_SCOPE_BEST
         )
         self.assertIn("highest-scoring repetition", aggregate)
+
+    def test_best_and_worst_profiles_get_a_row_each(self):
+        row = self._row()
+        for perf in row.candidates_perf.values():
+            perf.reasoning_profiles["best"] = [_reasoning_analysis(coverage_framing=0.11)]
+            perf.reasoning_profiles["worst"] = [_reasoning_analysis(coverage_framing=0.77)]
+        aggregate = self._aggregate([row], reasoning_analysis=REASONING_SCOPE_BEST_WORST)
+        profile = aggregate.split("## REASONING PROFILE")[1]
+        self.assertIn("counts in both rows", profile)
+        self.assertRegex(profile, r"\| +Alpha \| +best \| +11%")
+        self.assertRegex(profile, r"\| +Alpha \| +worst \| +77%")
+
+    def test_the_single_profile_scopes_keep_their_exact_wording(self):
+        """A stored group verdict is reused only for a byte-identical request."""
+        for scope, measured_on in (
+            (REASONING_SCOPE_ALL, "every repetition"),
+            (REASONING_SCOPE_BEST, "the highest-scoring repetition of each test case"),
+        ):
+            with self.subTest(scope):
+                aggregate = self._aggregate([self._row_with_analyses()], reasoning_analysis=scope)
+                self.assertIn(
+                    f"\n## REASONING PROFILE (measured on {measured_on}; coverages are "
+                    "independent axes, NOT shares of a whole, so they need not sum to 100%)\n\n"
+                    "| Candidate | framing |", aggregate,
+                )
+
+    def test_the_worst_response_stays_out_of_the_payload(self):
+        row = self._row()
+        row.candidates_perf["Alpha"].worst = ShownRepetition(output="bad", reason="worst note")
+        _metadata, out = self._payload([row])
+        self.assertNotIn("worst note", out)
 
     def test_not_measured_renders_as_not_available(self):
         aggregate = self._aggregate(
@@ -439,7 +472,7 @@ class TestAggregateReasoningProfile(_SummaryFixture, unittest.TestCase):
     def test_mixed_schemas_raise_a_warning(self):
         row = self._row()
         for index, perf in enumerate(row.candidates_perf.values()):
-            perf.reasoning_analyses.append(
+            perf.reasoning_profiles.setdefault("all", []).append(
                 _reasoning_analysis(schema_stamp=f"framing+solving@{index}")
             )
         aggregate = self._aggregate([row], reasoning_analysis=REASONING_SCOPE_ALL)
@@ -494,7 +527,7 @@ class TestAggregateReasoningProfile(_SummaryFixture, unittest.TestCase):
 
     def test_multiline_notes_stay_indented_and_keep_record_boundaries_intact(self):
         row = self._row()
-        row.candidates_perf["Alpha"].best_reason = "First line.\nSecond line."
+        row.candidates_perf["Alpha"].best.reason = "First line.\nSecond line."
         _metadata, out = self._payload([row])
 
         # The continuation is indented under Notes, so it cannot be mistaken for

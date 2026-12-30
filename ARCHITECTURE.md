@@ -66,14 +66,15 @@ and then produces output; `analyze_project` runs the third phase alone;
    `mode`. The two are computed in parallel against a remote judge and
    sequentially against a local one, since a local backend serves one model at a
    time. Each result is an `eval` event.
-3. **Reasoning analysis** (`analysis.py`, only when `reasoning_analysis` is
-   `"best"` or `"all"`). Reads the traces phase 1 already stored, so it makes no
+3. **Reasoning analysis** (`analysis.py`, unless `reasoning_analysis` is
+   `"none"`). Reads the traces phase 1 already stored, so it makes no
    generation and no judging calls of its own and can be re-run alone. Each
-   result is a `reasoning` event. `"best"` analyses only the highest-scoring
-   repetition of each candidate x test case, which is the one the report draws
-   the trace for, so it costs `repetitions` times less than `"all"`. Both the
-   report and the verdict payload record which scope produced the figures, since
-   figures from the two scopes are not comparable.
+   result is a `reasoning` event. `"best"` and `"worst"` analyse only the highest-
+   or the lowest-scoring repetition of each candidate x test case, the two the
+   report shows, so each costs `repetitions` times less than `"all"`.
+   `"best+worst"` does both and keeps two profiles. Both the report and the
+   verdict payload record which scope produced the figures, since figures from
+   different scopes are not comparable.
 
 Then `runner.py` computes the efficiency frontiers once (`frontier.py`, from the
 results and the optional `group_clusters.json`), `verdict.py` has a judge LLM
@@ -89,12 +90,13 @@ the computed parts alone.
   three public entry points, and the only place phases are sequenced.
 - `generation.py`: phase 1, including the per-candidate warm-up.
 - `evaluator.py`: phase 2, judge orchestration and its concurrency policy.
-- `analysis.py`: phase 3, plus `keys_to_analyze`, `attach_best` and
-  `attach_reasoning`. `_best_key` is the single definition of which repetition
-  counts as "best"; `attach_best` is the one place that answer is written onto
-  a `CandidatePerformance`'s response fields, called by both `run_project` and
-  `render_from_progress` right before `attach_reasoning`, which reuses the same
-  pick rather than searching a narrower key set of its own.
+- `analysis.py`: phase 3, plus `keys_to_analyze`, `attach_best_and_worst` and
+  `attach_reasoning`. `_best_key` and `_worst_key` are the single definitions of
+  which repetitions count as "best" and "worst"; `attach_best_and_worst` is the
+  one place that answer is written onto a `CandidatePerformance`, called by both
+  `run_project` and `render_from_progress` right before `attach_reasoning`, which
+  adds the traces of those same repetitions. `_scope_keys` is the one place a
+  reasoning scope is applied, to choose what to analyse and what to average.
 - `test_judge.py`: judge dispatch for one response. Three evaluators, one score.
   The `assert` evaluator's lambda runs against an explicit namespace (its
   argument, the full builtins, `re`, `math`, `json`, `statistics`, `datetime`,

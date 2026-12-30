@@ -219,7 +219,7 @@ class TestReasoningScopeParsing(unittest.TestCase):
     """reasoning_analysis is a three-way scope, and a bad value must not enable it."""
 
     def test_the_three_scopes_round_trip(self):
-        for scope in ("none", "best", "all"):
+        for scope in ("none", "best", "worst", "best+worst", "all"):
             with self.subTest(scope=scope):
                 jc = JudgeConfig.from_dict({"reasoning_analysis": scope})
                 self.assertEqual(jc.reasoning_analysis, scope)
@@ -518,7 +518,7 @@ class TestPoolByCandidate(unittest.TestCase):
         perf.times.append(1.0)
         perf.tokens.append(10)
         perf.reasoning_tokens.append(20)
-        perf.reasoning_analyses.append({"avg_density": 1.0})
+        perf.reasoning_profiles.setdefault("all", []).append({"avg_density": 1.0})
         row.candidates_perf["A"] = perf
         return row
 
@@ -528,10 +528,16 @@ class TestPoolByCandidate(unittest.TestCase):
         self.assertEqual(len(pooled["A"].tokens), 2)
         self.assertEqual(len(pooled["A"].times), 2)
 
-    def test_pools_the_reasoning_analyses_too(self):
+    def test_pools_each_reasoning_profile_on_its_own(self):
         """Their absence is why the verdict's aggregate carried no profile."""
         pooled = pool_by_candidate(self.candidates, [self._row("t1", 6.0), self._row("t2", 8.0)])
-        self.assertEqual(len(pooled["A"].reasoning_analyses), 2)
+        self.assertEqual(len(pooled["A"].reasoning_profiles["all"]), 2)
+
+        rows = [self._row("t1", 6.0), self._row("t2", 8.0)]
+        for index, row in enumerate(rows):
+            row.candidates_perf["A"].reasoning_profiles = {"best": [{"n": index}], "worst": [{"n": -index}]}
+        profiles = pool_by_candidate(self.candidates, rows)["A"].reasoning_profiles
+        self.assertEqual(profiles, {"best": [{"n": 0}, {"n": 1}], "worst": [{"n": 0}, {"n": -1}]})
 
     def test_candidate_without_data_gets_an_empty_record(self):
         pooled = pool_by_candidate(self.candidates, [self._row("t1", 6.0)])
@@ -587,8 +593,8 @@ class TestApplyGenEvent(unittest.TestCase):
 class TestApplyEvalEvent(unittest.TestCase):
     """The one place an eval event's scores become a CandidatePerformance.
 
-    Deliberately does not touch best_output/best_reason: see
-    analysis.attach_best, the single place that's decided now.
+    Deliberately does not touch best/worst: see
+    analysis.attach_best_and_worst, the single place that's decided now.
     """
 
     def test_appends_both_scores(self):
@@ -606,8 +612,8 @@ class TestApplyEvalEvent(unittest.TestCase):
     def test_does_not_touch_best_fields(self):
         perf = CandidatePerformance()
         apply_eval_event(perf, {"score": 9, "global_score": 9})
-        self.assertEqual(perf.best_output, "")
-        self.assertEqual(perf.best_reason, "")
+        self.assertEqual(perf.best.output, "")
+        self.assertEqual(perf.best.reason, "")
 
 
 class TestGenerationOutcome(unittest.TestCase):

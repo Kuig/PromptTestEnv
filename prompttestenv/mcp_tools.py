@@ -175,7 +175,8 @@ def register_tools(mcp: "FastMCP") -> None:
             project_dir: Path to the project directory.
             output_mode: Report format, one of:
                 'html' — full human-readable report under Report/: verdict,
-                    per-test-case scores, best responses and reasoning traces.
+                    per-test-case scores, best and worst responses and
+                    reasoning traces.
                 'md' — the verdict text alone, as a compact readable summary.
                     Nothing is lost by choosing it: every detail stays in
                     progress.jsonl and a later render can rebuild the HTML
@@ -227,7 +228,9 @@ def register_tools(mcp: "FastMCP") -> None:
         """Analyze the reasoning traces stored in a project's progress log.
 
         Makes no generation or judging calls: it reads the thinking traces the
-        benchmark already recorded, so it is safe and cheap to re-run.
+        benchmark already recorded, so it is safe and cheap to re-run. Which
+        traces is judge_config.json's reasoning_analysis: "best", "worst",
+        "best+worst" or "all" ("none" is refused).
 
         Args:
             project_dir: Path to the project directory.
@@ -255,7 +258,8 @@ def register_tools(mcp: "FastMCP") -> None:
             project_dir: Path to the project directory.
             output_mode: Report format, one of:
                 'html' — full human-readable report under Report/: verdict,
-                    per-test-case scores, best responses and reasoning traces.
+                    per-test-case scores, best and worst responses and
+                    reasoning traces.
                 'md' — the verdict text alone, as a compact readable summary.
                     Nothing is lost by choosing it: every detail stays in
                     progress.jsonl and a later render can rebuild the HTML

@@ -5,7 +5,7 @@ import datetime
 from dataclasses import replace
 
 import prompttestenv.logger as logger
-from prompttestenv.analysis import attach_best, attach_reasoning, keys_to_analyze, run_analysis_phase
+from prompttestenv.analysis import attach_best_and_worst, attach_reasoning, keys_to_analyze, run_analysis_phase
 from prompttestenv.api import teardown
 from prompttestenv.catalog import offline_findings
 from prompttestenv.evaluator import run_evaluation_phase
@@ -545,9 +545,10 @@ def run_project(
                 force_keys=progress_state.stale_reasoning_keys | redo_gen,
                 system_prompts=_system_prompts(candidates),
             )
-        attach_best(results, progress_state.eval_events, progress_state.gen_events)
+        attach_best_and_worst(results, progress_state.eval_events, progress_state.gen_events)
         attach_reasoning(
-            results, reasoning_events, progress_state.eval_events, progress_state.gen_events
+            results, reasoning_events, progress_state.eval_events, progress_state.gen_events,
+            judge_config.reasoning_analysis,
         )
 
     finally:
@@ -610,8 +611,8 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
     if not judge_config.reasoning_enabled:
         return (
             "Error: reasoning_analysis is \"none\" in judge_config.json. "
-            "Set it to \"best\" (the highest-scoring repetition of each test) "
-            "or \"all\" (every repetition) first."
+            "Set it to \"best\" or \"worst\" (the highest- or lowest-scoring repetition "
+            "of each test), \"best+worst\" (both) or \"all\" (every repetition) first."
         )
 
     judge_config.global_criteria = GlobalCriteria.load(project_dir)
@@ -743,14 +744,15 @@ def render_from_progress(
             apply_eval_event(cand_perf, event)
 
     # One final pass over the whole log, rather than tracked incrementally
-    # while the two loops above run: attach_best is the single place "best"
-    # is decided, shared with run_project's own call site.
-    attach_best(results, progress_state.eval_events, progress_state.gen_events)
+    # while the two loops above run: attach_best_and_worst is the single place
+    # those two are decided, shared with run_project's own call site.
+    attach_best_and_worst(results, progress_state.eval_events, progress_state.gen_events)
     attach_reasoning(
         results,
         progress_state.reasoning_events,
         progress_state.eval_events,
         progress_state.gen_events,
+        judge_config.reasoning_analysis,
     )
 
     # Warn only, and never pass verdict_is_stale on: repairing means judge and

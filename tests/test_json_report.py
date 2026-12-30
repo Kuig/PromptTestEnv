@@ -20,6 +20,7 @@ from prompttestenv.models import (
     JudgeConfig,
     ReasoningStats,
     ReasoningUnit,
+    ShownRepetition,
     TestCaseResult,
 )
 from prompttestenv.json_report import generate_json_report
@@ -53,9 +54,9 @@ class TestGenerateJsonReport(unittest.TestCase):
         self.perf.times.extend([1.25, 2.5])
         self.perf.tokens.extend([150, 250])
         self.perf.reasoning_tokens.extend([200, 400])
-        self.perf.best_output = "hello"
-        self.perf.best_reason = "good"
-        self.perf.best_global_reason = "fine"
+        self.perf.best.output = "hello"
+        self.perf.best.reason = "good"
+        self.perf.best.global_reason = "fine"
         row.candidates_perf["Baseline"] = self.perf
         self.results = [row]
         self.judge_config = JudgeConfig()
@@ -72,7 +73,7 @@ class TestGenerateJsonReport(unittest.TestCase):
 
     def test_writes_parsable_json_under_report_dir(self):
         payload = self._export()
-        self.assertEqual(payload["schema_version"], "1.3")
+        self.assertEqual(payload["schema_version"], "2.0")
         self.assertIn("Baseline", payload["aggregate"])
         self.assertEqual([t["test_id"] for t in payload["test_cases"]], ["t1"])
 
@@ -167,19 +168,27 @@ class TestGenerateJsonReport(unittest.TestCase):
             units=[ReasoningUnit(start=0, end=5, framing=3.0)],
             coverage_framing=1.0, density=1.0, schema_stamp="stamp@1",
         )
-        self.perf.best_reasoning_text = "first second"
-        self.perf.best_reasoning_analysis = analysis
-        self.perf.reasoning_analyses.append(analysis.to_dict())
+        self.perf.best.reasoning_text = "first second"
+        self.perf.best.reasoning_analysis = analysis
+        self.perf.reasoning_profiles.setdefault("all", []).append(analysis.to_dict())
 
         payload = self._export(name="reasoning.json")
         best = payload["test_cases"][0]["candidates"]["Baseline"]["best"]
         unit = best["reasoning_analysis"]["units"][0]
         self.assertEqual(best["reasoning_text"][unit["start"]:unit["end"]], "first")
-        self.assertEqual(payload["aggregate"]["Baseline"]["reasoning_profile"]["n"], 1)
+        self.assertEqual(payload["aggregate"]["Baseline"]["reasoning_profiles"]["all"]["n"], 1)
+
+    def test_worst_is_null_or_a_repetition_shaped_like_best(self):
+        self.assertIsNone(self._export()["test_cases"][0]["candidates"]["Baseline"]["worst"])
+        self.perf.worst = ShownRepetition(rep=1, score=6.0, global_score=5.0, output="meh")
+        cell = self._export(name="worst.json")["test_cases"][0]["candidates"]["Baseline"]
+        self.assertEqual((cell["worst"]["rep"], cell["worst"]["score"]), (1, 6.0))
+        self.assertEqual(cell["worst"]["output"], "meh")
+        self.assertEqual(cell["worst"].keys(), cell["best"].keys())
 
     def test_reasoning_profile_is_empty_when_nothing_was_analysed(self):
         """{} is "nothing to pool", which a consumer must not read as zero coverage."""
-        self.assertEqual(self._export()["aggregate"]["Baseline"]["reasoning_profile"], {})
+        self.assertEqual(self._export()["aggregate"]["Baseline"]["reasoning_profiles"], {})
 
     def test_candidate_with_no_repetition_is_absent_rather_than_zeroed(self):
         self.candidates.append(Candidate(name="Ghost", provider="ollama", model="gemma"))
