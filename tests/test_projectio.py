@@ -19,6 +19,7 @@ from unittest.mock import patch
 from prompttestenv import projectio as pio
 from prompttestenv.models import (
     Candidate,
+    FinalVerdictJudgeSettings,
     GlobalCriteria,
     JudgeConfig,
     ReasoningJudgeSettings,
@@ -258,7 +259,7 @@ class TestDefaultsClassificationGuard(unittest.TestCase):
     _CLASSES = (
         Candidate, TestCase, JudgeConfig, GlobalCriteria,
         TestJudgeSettings, SimilarityJudgeSettings,
-        ReasoningJudgeSettings, VerdictJudgeSettings,
+        ReasoningJudgeSettings, VerdictJudgeSettings, FinalVerdictJudgeSettings,
     )
 
     def test_every_field_has_a_resolvable_default_or_is_excluded(self):
@@ -605,9 +606,39 @@ class TestMergeJudge(SharedLayerTestCase):
         merged = pio.merge_judge(without, {"reasoning_judge": {"temperature": 0.1}})
         self.assertEqual(merged["reasoning_judge"], {"temperature": 0.1})
 
+    def test_null_removes_the_final_judge_and_no_other_block(self):
+        block = {"provider": "google", "model": "big"}
+        merged = pio.merge_judge(self.draft.judge, {"global_verdict_judge": block})
+        self.assertEqual(merged["global_verdict_judge"], block)
+        self.assertEqual(pio.merge_judge(merged, {"global_verdict_judge": None}), self.draft.judge)
+        with self.assertRaises(ValueError):
+            pio.merge_judge(self.draft.judge, {"verdict_judge": None})
+
     def test_a_block_that_is_not_an_object_is_rejected(self):
         with self.assertRaises(ValueError):
             pio.merge_judge(self.draft.judge, {"test_judge": "nope"})
+
+
+class TestFinalVerdictJudge(SharedLayerTestCase):
+    def _validate(self, block, grouped=True):
+        self.draft.judge["group_verdicts"] = grouped
+        self.draft.judge["global_verdict_judge"] = block
+        errors, warnings = pio.validate(self.draft)
+        return ([e for e in errors if "global_verdict_judge" in e],
+                [w for w in warnings if "global_verdict_judge" in w])
+
+    def test_a_complete_block_is_fine(self):
+        self.assertEqual(self._validate({"provider": "google", "model": "m"}), ([], []))
+        self.assertEqual(self._validate(None), ([], []))
+
+    def test_provider_and_model_are_never_guessed(self):
+        self.assertIn("no model", self._validate({"provider": "google"})[0][0])
+        self.assertIn("no provider and no model", self._validate({})[0][0])
+        self.assertIn("must be an object", self._validate("big")[0][0])
+
+    def test_a_block_nothing_uses_is_a_warning(self):
+        errors, warnings = self._validate({"provider": "google", "model": "m"}, grouped=False)
+        self.assertEqual((errors, len(warnings)), ([], 1))
 
 
 class TestSaveStatus(SharedLayerTestCase):

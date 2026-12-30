@@ -647,6 +647,57 @@ class TestRunImpact(EditorTestCase):
         self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
 
 
+class TestFinalVerdictJudge(EditorTestCase):
+    BLOCK = "global_verdict_judge"
+
+    def _judge(self) -> dict:
+        return json.loads((Path(self.project_dir) / "judge_config.json").read_text("utf-8"))
+
+    def _tick(self, at, on: bool) -> None:
+        at.checkbox(key=self._key(at, "gvj:on")).set_value(on)
+        at.run()
+
+    def test_ticking_starts_from_the_verdict_judge_and_saves_the_block(self):
+        verdict_judge = self._judge()["verdict_judge"]
+        at = self._app()
+        self._tick(at, True)
+        draft = at.session_state["ed"]["draft"]
+        self.assertEqual(draft.judge[self.BLOCK], {
+            "provider": verdict_judge["provider"], "model": verdict_judge["model"]})
+
+        at.selectbox(key=self._key(at, "gvj:provider")).set_value("anthropic")
+        at.checkbox(key=self._key(at, "gvj:temperature:on")).set_value(True)
+        at.run()
+        self._click(at, "💾 Save")
+        at.run()
+        self.assertEqual(list(at.exception), [])
+        saved = self._judge()
+        self.assertEqual(saved[self.BLOCK], {
+            "provider": "anthropic", "model": verdict_judge["model"], "temperature": 1.0})
+        self.assertEqual(saved["verdict_judge"], verdict_judge)
+
+    def test_unticking_removes_it_and_ticking_again_restores_it(self):
+        at = self._app()
+        self._tick(at, True)
+        at.selectbox(key=self._key(at, "gvj:provider")).set_value("anthropic")
+        at.run()
+        self._tick(at, False)
+        self.assertNotIn(self.BLOCK, at.session_state["ed"]["draft"].judge)
+        self.assertTrue(any("No unsaved changes" in s.value for s in at.success))
+        self._tick(at, True)
+        self.assertEqual(
+            at.session_state["ed"]["draft"].judge[self.BLOCK]["provider"], "anthropic")
+
+    def test_a_block_on_disk_is_shown_and_left_alone(self):
+        path = Path(self.project_dir) / "judge_config.json"
+        judge = {**self._judge(), self.BLOCK: {"provider": "google", "model": "big"}}
+        path.write_text(json.dumps(judge, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
+        at = self._app()
+        at.run()
+        self.assertEqual(at.selectbox(key=self._key(at, "gvj:model")).value, "big")
+        self.assertTrue(any("No unsaved changes" in s.value for s in at.success))
+
+
 class TestCandidateRole(EditorTestCase):
     def _role_boxes(self, at):
         return [w for w in at.selectbox if w.proto.id and w.proto.id.endswith(":role")

@@ -35,6 +35,7 @@ from prompttestenv.models import (
     JUDGE_TYPE_LLM,
     JUDGE_TYPE_SIMILARITY,
     Candidate,
+    FinalVerdictJudgeSettings,
     GlobalCriteria,
     JudgeConfig,
     TestCase,
@@ -62,7 +63,9 @@ def _digest(*parts: object) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
-def _call_settings(settings: Candidate | TestJudgeSettings | VerdictJudgeSettings) -> list:
+def _call_settings(
+    settings: Candidate | TestJudgeSettings | VerdictJudgeSettings | FinalVerdictJudgeSettings,
+) -> list:
     """The call parameters every LLM block shares, with equal spellings made equal.
 
     A JSON ``1`` and ``1.0`` are the same temperature, and ``true`` and
@@ -156,9 +159,10 @@ def verdict_inputs(
         call alone, so it is there only for a grouped verdict.
     """
     judge = judge_config.verdict_judge
-    settings = [_call_settings(judge), judge.verdict_system_prompt]
     inputs = {
-        "judge": _digest(settings, judge.verdict_template),
+        "judge": _digest(
+            [_call_settings(judge), judge.verdict_system_prompt], judge.verdict_template,
+        ),
         "scope": _digest(
             sorted(c.name for c in candidates),
             {test_id: group or DEFAULT_GROUP for test_id, group in groups.items()},
@@ -167,7 +171,11 @@ def verdict_inputs(
         ),
     }
     if judge_config.group_verdicts:
-        inputs["final"] = _digest(settings, judge.global_verdict_template)
+        final_judge = judge_config.separate_final_judge or judge
+        inputs["final"] = _digest(
+            [_call_settings(final_judge), judge.verdict_system_prompt],
+            judge.global_verdict_template,
+        )
     return inputs
 
 

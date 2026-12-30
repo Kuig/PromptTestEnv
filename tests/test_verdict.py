@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from prompttestenv.models import (
+    FinalVerdictJudgeSettings,
     LlmResult,
     REASONING_DIMENSIONS,
     REASONING_SCOPE_ALL,
@@ -1037,6 +1038,31 @@ class TestVerdictOutputLimit(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("'G2'", warnings[0])
         self.assertEqual(list(self.saved.values()), ["g1"])
+
+    def test_the_final_verdict_can_have_a_judge_of_its_own(self):
+        """It takes its own settings whole, the cap included, and the shared prompts."""
+        ok = [LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text="final")]
+        self.jc.verdict_judge.temperature = 0.2
+        self.jc.verdict_judge.verdict_system_prompt = "SYSTEM"
+        self.jc.global_verdict_judge = FinalVerdictJudgeSettings(provider="google", model="big")
+        with patch("prompttestenv.verdict.release_previous_candidate") as release:
+            result, *_ = self._run(*ok)
+        self.assertEqual(json.loads(result)["global_verdict"], "final")
+        *groups, final = [c.kwargs for c in self.calls]
+        self.assertEqual({c["provider"] for c in groups}, {"anthropic"})
+        self.assertEqual((final["provider"], final["model_name"], final["temp"], final["max_tokens"]),
+                         ("google", "big", None, None))
+        self.assertTrue(final["system_instruction"].startswith("SYSTEM"))
+        self.assertIn("GLOBAL INSTRUCTIONS", final["user_prompt"])
+        self.assertEqual(release.call_args.args, ("google", "big"))
+        debug = Path(self.project_dir) / DEBUG_DIR / "verdict_prompt_debug_global.txt"
+        self.assertIn("big", debug.read_text(encoding="utf-8"))
+
+    def test_an_ungrouped_verdict_ignores_the_final_judge(self):
+        self.jc.group_verdicts = False
+        self.jc.global_verdict_judge = FinalVerdictJudgeSettings(provider="google", model="big")
+        self._run(LlmResult(text="only"))
+        self.assertEqual([c.kwargs["provider"] for c in self.calls], ["anthropic"])
 
     def test_no_truncation_is_guessed_where_no_cap_was_sent(self):
         self.jc.verdict_judge.provider = "ollama"

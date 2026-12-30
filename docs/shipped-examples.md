@@ -71,7 +71,8 @@ adapting an example needs no JSON editing.
    duplicated, reordered and deleted.
 
 4. **Set the judges** in the **Judge config** tab: provider and model of the
-   test judge, the similarity judge and the verdict judge.
+   test judge, the similarity judge and the verdict judge, which can hand the
+   final verdict to a different model.
 
 5. **Check and save.** The sidebar lists validation errors and warnings,
    including a model the provider does not list, a chat model used for

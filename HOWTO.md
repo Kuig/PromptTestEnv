@@ -82,6 +82,15 @@ This is the core engine configuration file. It dictates how the framework behave
 - `verdict_template`: The template used to generate a single global verdict (if `group_verdicts` is false) or the individual group verdicts. **No placeholders at all**, it is plain trailer text (typically ANALYSIS INSTRUCTIONS), used verbatim, with no `.format()` call and no need to escape literal `{`/`}` (e.g. a JSON example). The framework builds the rest of the payload around it automatically: the user prompt is `{data}\n\n---\n\n{your template}`, where `{data}` opens directly with the `# OVERALL AGGREGATE` table, then the `# EFFICIENCY FRONTIER` table of what the call covers (the group's own, or "All tests" without `group_verdicts`, see [section F](#f-efficiency-frontiers-group_clustersjson)), then the per-test-case results; the system prompt gets a BENCHMARK METADATA block appended (repetition count, metric semantics, the judge-type legend, and a "How the global score was produced" section with the criteria text itself), and there is nothing to do in either template for that to happen.
 - `global_verdict_template`: The template used to generate the final overarching conclusion when `group_verdicts` is true. Same deal, one level up: **no placeholders**, just the trailer text after `# GROUP VERDICTS:\n{the group verdicts}`, an `# OVERALL RANKING (computed)` table, and `\n\n---\n\n`, which the framework builds for you. The table has one row per candidate, ordered by task score: Rank, Candidate, Task, Global, Time, and Frontier (whether the candidate is on the "All tests" frontier, see [section F](#f-efficiency-frontiers-group_clustersjson)). Its figures are the mean of the per-group means, and equal scores share a rank. A Role column appears when candidates have different roles, and a token column when the default `x_axis` counts tokens. The judge never sees the per-test results here, so have it quote this table rather than work out averages from the group verdicts. The system prompt gets only the frontier caveat as a metadata tail, and only when the Frontier column is there.
 
+**`global_verdict_judge` Options** *(optional, only with `group_verdicts`)*:
+*Gives the final verdict a model of its own, for example a stronger one for the single call that reads every group verdict.*
+- `provider`, `model` *(required)*, `temperature`, `disable_safety`, `thinking`: Standard LLM parameters. The prompts stay in `verdict_judge`. The block applies whole: nothing is inherited from `verdict_judge`, so a temperature chosen for one model never reaches another that refuses it.
+- Without the block, `verdict_judge` writes the final verdict too. Adding, changing or removing it rewrites only the final verdict, one call: the stored group verdicts are reused.
+
+```json
+"global_verdict_judge": {"provider": "google", "model": "gemini-3-pro-preview"}
+```
+
 On `anthropic`, every verdict call is capped at 32000 output tokens, thinking included, since the client would otherwise send a much lower limit of its own. No other provider is sent a cap. Reaching it logs a warning that names the group, because the text is probably cut short. An empty reply is a failure: no verdict is stored, and the next `run` tries again, reusing the group verdicts already written. A long verdict also needs time: if the calls time out, raise `max_response_timeout_seconds`.
 
 ### D. `global_criteria.json`
@@ -378,7 +387,8 @@ Every key is optional. Send only what changes.
   edits only the keys you list inside it. Sending `null` for one of
   `reasoning_judge`'s optional settings (`context_size`, `reliability_k`,
   `max_units_per_call`, `dimension_mode`) means "fall back to the root
-  `config.json`", the same as omitting the key.
+  `config.json`", the same as omitting the key. Sending `null` for
+  `global_verdict_judge` removes the block; no other judge block can be removed.
 - **A test case's `file`** accepts a string, a list, or `null` to detach every
   attachment. Separators are normalised to `/`.
 - **`group_clusters`** edits the optional `group_clusters.json` (see
@@ -481,7 +491,7 @@ What each stored step depends on:
 |---|---|
 | Response | The candidate's `provider`, `model`, `temperature`, `disable_safety`, `thinking` and `system_prompt_file`; the test's `prompt`, `file` and `json_output`. |
 | Score | Its response; the test's `criteria` and `judge_type`; the global mode and the criterion that mode uses; `test_judge` and `pass_media_to_judge` when an LLM judges that test; `similarity_judge` when scoring it compares embeddings. |
-| Verdict | Any new or redone result; the `verdict_judge` settings and prompts; which candidates, tests, groups and repetitions the project has. |
+| Verdict | Any new or redone result; the `verdict_judge` settings and prompts; `global_verdict_judge`, for the final verdict alone; which candidates, tests, groups and repetitions the project has. |
 
 - **`--keep-changed`** is for an edit that does not alter what was measured, such
   as a provider renaming a model. The decision is written to the log, so later

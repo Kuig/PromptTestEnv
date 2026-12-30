@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `group_aggregate` and `ranking` in the JSON report (`schema_version` 1.2).
 - Group verdicts are saved to `progress.jsonl` as they are written, so a run
   whose verdict failed halfway buys only the missing ones.
+- `global_verdict_judge` in `judge_config.json`, an optional judge for the final
+  verdict alone when `group_verdicts` is on. Changing it costs one call. Both
+  judges are shown in the HTML and JSON reports (`schema_version` 1.3).
+  Editable in the project editor.
 - `--redo-changed` and `--keep-changed` on `run` (`on_change` in the library and
   in `prompttest_run_project`, a menu in the GUI), for stored results whose
   settings changed: redo only those, or declare them still valid.
@@ -54,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and asks what to do;
   - a new verdict judge or prompt costs only the verdict calls;
   - delays, the timeout, `group`, `role` and formatting outdate nothing.
+- A local model still loaded from the previous phase is released before a
+  verdict call that uses another one.
 - Editing a project that has been run is no longer refused or confirmed. The
   editor, `show`, `edit` and their MCP and library equivalents report how many
   stored responses and scores the edit outdates (`impact`), and `run` stops

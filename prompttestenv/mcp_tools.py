@@ -118,6 +118,10 @@ def register_tools(mcp: "FastMCP") -> None:
               "order":  {"candidates": ["Baseline", "Challenger"]}
             }
 
+        In `judge_config`, the optional block `global_verdict_judge` (provider,
+        model, temperature, disable_safety, thinking) gives the final verdict a
+        model of its own when `group_verdicts` is on; null removes it.
+
         `group_clusters` edits the optional group_clusters.json, which configures
         the report's efficiency frontiers and score tables: clusters are matched by `name`, and a
         null value removes an option so it is inherited again.

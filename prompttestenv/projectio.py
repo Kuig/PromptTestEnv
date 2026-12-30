@@ -56,6 +56,7 @@ from prompttestenv.models import (
     CANDIDATE_ROLE_CANDIDATE,
     DEFAULT_GROUP,
     Candidate,
+    FinalVerdictJudgeSettings,
     GlobalCriteria,
     JudgeConfig,
     ReasoningJudgeSettings,
@@ -114,7 +115,11 @@ JUDGE_BLOCKS: dict[str, type] = {
     "similarity_judge": SimilarityJudgeSettings,
     "reasoning_judge": ReasoningJudgeSettings,
     "verdict_judge": VerdictJudgeSettings,
+    "global_verdict_judge": FinalVerdictJudgeSettings,
 }
+# Blocks whose absence means something: the feature is off, rather than running
+# on defaults. Nothing may create one unasked, and removing one is a real edit.
+OPTIONAL_JUDGE_BLOCKS = ("global_verdict_judge",)
 
 # Defaults that live in the LOADERS rather than in a dataclass field.
 # Candidate.name/provider/model and TestCase.id/prompt/criteria are declared
@@ -346,12 +351,13 @@ def upsert(items: list[dict], key_field: str, values: dict, cls: type) -> list[d
 
 
 def merge_judge(judge: dict, values: dict) -> dict:
-    """Deep-merge a partial judge_config: top-level scalars plus the four blocks.
+    """Deep-merge a partial judge_config: top-level scalars plus the judge blocks.
 
     A block named in `values` is merged into whatever the file already had, or
     created from scratch. That differs from the editor's own rule, which never
     creates a block the file lacked — there, an empty block would appear merely
-    because someone opened a tab; here, naming the block IS the edit.
+    because someone opened a tab; here, naming the block IS the edit. None removes
+    one of OPTIONAL_JUDGE_BLOCKS.
 
     Args:
         judge: The judge_config.json dict as read from disk.
@@ -369,6 +375,9 @@ def merge_judge(judge: dict, values: dict) -> dict:
         if name not in values:
             continue
         block_values = values[name]
+        if block_values is None and name in OPTIONAL_JUDGE_BLOCKS:
+            out.pop(name, None)
+            continue
         if not isinstance(block_values, dict):
             raise ValueError(f"judge_config.{name} must be an object")
         existing = out.get(name)
@@ -817,6 +826,17 @@ def validate(draft: ProjectDraft) -> tuple[list[str], list[str]]:
             "group_verdicts is on but global_verdict_template is empty — "
             "the verdict will abort."
         )
+
+    final_judge = _block("global_verdict_judge")
+    if isinstance(draft.judge.get("global_verdict_judge"), dict):
+        missing = [key for key in ("provider", "model") if not str(final_judge.get(key) or "").strip()]
+        if missing:
+            errors.append(
+                f"global_verdict_judge has no {' and no '.join(missing)}. It inherits nothing "
+                "from verdict_judge."
+            )
+        if not draft.judge.get("group_verdicts"):
+            warnings.append("global_verdict_judge is only used when group_verdicts is on.")
 
     # Global criteria.
     if draft.criteria.get("mode") == "assert":

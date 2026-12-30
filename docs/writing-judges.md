@@ -157,6 +157,8 @@ keeps the text short and still leaves room for a result that needs more.
 **Give the final verdict only work that needs several groups.** It receives every
 group verdict in full, so long group verdicts become a very long prompt. Ask for
 patterns, contradictions and the recommendation, not for a summary of each group.
+If your model handles single groups well but not this step, give the final verdict
+a stronger one with `global_verdict_judge`.
 
 **Explain what the scores mean when it is not obvious**: a global score used as a
 completion signal, a band with a special meaning, a metric the task score only

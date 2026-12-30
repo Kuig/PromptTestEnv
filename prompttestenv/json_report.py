@@ -39,7 +39,10 @@ from prompttestenv.models import (
     project_name,
     JudgeConfig,
     TestCaseResult,
+    TestJudgeSettings,
+    FinalVerdictJudgeSettings,
     GlobalCriteria,
+    VerdictJudgeSettings,
 )
 from prompttestenv.frontier import FrontierPanels, Panel, build_panels
 from prompttestenv.reasoning import aggregate_reasoning_stats
@@ -47,7 +50,7 @@ from prompttestenv.reasoning import aggregate_reasoning_stats
 
 # 1.1: `frontiers`, and `role` on every configured candidate.
 # 1.2: `group_aggregate` and `ranking`.
-JSON_SCHEMA_VERSION = "1.2"
+JSON_SCHEMA_VERSION = "1.3"
 
 
 def _stat_block(values: list) -> dict:
@@ -222,6 +225,19 @@ def _active_global_criteria(global_criteria: GlobalCriteria) -> str:
     }.get(global_criteria.mode, "")
 
 
+def _judge_settings(
+    judge: TestJudgeSettings | VerdictJudgeSettings | FinalVerdictJudgeSettings,
+) -> dict:
+    """The call parameters of one judge, as the schema's judgeSettings."""
+    return {
+        "provider": judge.provider,
+        "model": judge.model,
+        "temperature": judge.temperature,
+        "disable_safety": judge.disable_safety,
+        "thinking": judge.thinking,
+    }
+
+
 def _configuration_block(
     candidates: list[Candidate],
     global_criteria: GlobalCriteria,
@@ -263,20 +279,12 @@ def _configuration_block(
             "mode": global_criteria.mode,
             "criteria": _active_global_criteria(global_criteria),
         },
-        "test_judge": {
-            "provider": judge_config.test_judge.provider,
-            "model": judge_config.test_judge.model,
-            "temperature": judge_config.test_judge.temperature,
-            "disable_safety": judge_config.test_judge.disable_safety,
-            "thinking": judge_config.test_judge.thinking,
-        },
-        "verdict_judge": {
-            "provider": judge_config.verdict_judge.provider,
-            "model": judge_config.verdict_judge.model,
-            "temperature": judge_config.verdict_judge.temperature,
-            "disable_safety": judge_config.verdict_judge.disable_safety,
-            "thinking": judge_config.verdict_judge.thinking,
-        },
+        "test_judge": _judge_settings(judge_config.test_judge),
+        "verdict_judge": _judge_settings(judge_config.verdict_judge),
+        "global_verdict_judge": (
+            _judge_settings(judge_config.separate_final_judge)
+            if judge_config.separate_final_judge else None
+        ),
         "reasoning": {
             "enabled": judge_config.reasoning_enabled,
             "scope": judge_config.reasoning_analysis,

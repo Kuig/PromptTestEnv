@@ -168,7 +168,8 @@ def _judges_in_use(judge_config: JudgeConfig, test_cases: list[TestCase],
 
     The test judge when some score is an llm-judge one, the similarity judge
     when something embeds, the reasoning judge when the analysis is enabled,
-    the verdict judge when `verdict` says a verdict will be written.
+    the verdict judge when `verdict` says a verdict will be written, and the
+    final verdict's own judge when there is one.
     """
     gc = judge_config.global_criteria
     global_mode = getattr(gc, "mode", None)
@@ -194,6 +195,8 @@ def _judges_in_use(judge_config: JudgeConfig, test_cases: list[TestCase],
         judges.append(("reasoning_judge", judge_config.reasoning_judge))
     if verdict:
         judges.append(("verdict_judge", judge_config.verdict_judge))
+        if judge_config.separate_final_judge is not None:
+            judges.append(("global_verdict_judge", judge_config.separate_final_judge))
     return judges
 
 

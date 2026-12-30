@@ -21,7 +21,7 @@
     "schema_version": {
       "type": "string",
       "description": "Version of this report format. Bumped when the payload shape changes.",
-      "examples": ["1.1"]
+      "examples": ["1.3"]
     },
     "generated_at": {
       "type": "string",
@@ -82,6 +82,7 @@
         "global_criteria",
         "test_judge",
         "verdict_judge",
+        "global_verdict_judge",
         "reasoning"
       ],
       "additionalProperties": false,
@@ -170,7 +171,14 @@
         },
         "verdict_judge": {
           "$ref": "#/$defs/judgeSettings",
-          "description": "The LLM that wrote `verdict`."
+          "description": "The LLM that wrote `verdict`, or only its group verdicts when `global_verdict_judge` is set."
+        },
+        "global_verdict_judge": {
+          "description": "The LLM that wrote `verdict.global_verdict`, when the project gives it one of its own and `group_verdicts` is on. Null when `verdict_judge` wrote that too.",
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/judgeSettings" }
+          ]
         },
         "reasoning": {
           "type": "object",

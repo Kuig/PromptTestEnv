@@ -18,7 +18,7 @@ from unittest.mock import patch
 from unified_ai_client import Capabilities, ModelInfo, ProviderInfo
 
 from prompttestenv.catalog import list_catalog, offline_findings, online_findings
-from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCase
+from prompttestenv.models import Candidate, GlobalCriteria, JudgeConfig, TestCase, FinalVerdictJudgeSettings
 
 
 def _provider(name="ollama", local=True):
@@ -161,6 +161,14 @@ class TestJudgeErrors(OfflineFindingsTestCase):
         self.jc.verdict_judge.provider = "nosuchprovider"
         self.assertEqual(self._run(tests=[self._test()], verdict=False)[0], [])
         self.assertTrue(self._run(tests=[self._test()], verdict=True)[0])
+
+    def test_the_final_verdicts_own_judge_is_checked_when_it_is_called(self):
+        self.jc.global_verdict_judge = FinalVerdictJudgeSettings("nosuchprovider", "m")
+        self.assertEqual(self._run(tests=[self._test()], verdict=True)[0], [])
+        self.jc.group_verdicts = True
+        self.assertEqual(self._run(tests=[self._test()], verdict=False)[0], [])
+        errors, _ = self._run(tests=[self._test()], verdict=True)
+        self.assertEqual(errors, ["global_verdict_judge: unknown provider 'nosuchprovider'."])
 
     def test_media_the_test_judge_cannot_take_is_an_error_when_passed(self):
         self.jc.test_judge.provider = "ollama"

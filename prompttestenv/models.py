@@ -928,6 +928,23 @@ class VerdictJudgeSettings:
 
 
 @dataclass
+class FinalVerdictJudgeSettings:
+    """Which LLM writes the final verdict, when it is not the verdict judge.
+
+    Only the call parameters: the prompts stay in ``verdict_judge``. The block
+    applies whole, inheriting nothing from there, so that a setting meant for
+    one model never reaches another that refuses it. Hence no default model
+    either: projectio.validate rejects a block without one.
+    """
+
+    provider: str = ""
+    model: str = ""
+    temperature: float | None = None
+    disable_safety: bool = True
+    thinking: bool | str = "default"
+
+
+@dataclass
 class GlobalCriteria:
     mode: str = JUDGE_TYPE_LLM  # "llm-judge", "similarity", "assert", "none"
     llm_judge_criteria: str = ""
@@ -1002,7 +1019,7 @@ def _settings_from_dict(cls: type, data: dict):
     dataclasses.MISSING as the value for a future default_factory field
     instead of calling the factory. None of the current call sites
     (TestJudgeSettings, SimilarityJudgeSettings, VerdictJudgeSettings,
-    ReasoningJudgeSettings, GlobalCriteria) has one yet, but nothing here
+    ReasoningJudgeSettings, FinalVerdictJudgeSettings, GlobalCriteria) has one yet, but nothing here
     should assume it.
 
     Args:
@@ -1081,6 +1098,15 @@ class JudgeConfig:
     similarity_judge: SimilarityJudgeSettings = field(default_factory=SimilarityJudgeSettings)
     verdict_judge: VerdictJudgeSettings = field(default_factory=VerdictJudgeSettings)
     reasoning_judge: ReasoningJudgeSettings = field(default_factory=ReasoningJudgeSettings)
+    global_verdict_judge: FinalVerdictJudgeSettings | None = None
+
+    @property
+    def separate_final_judge(self) -> FinalVerdictJudgeSettings | None:
+        """The final verdict's own judge, None when the verdict judge writes it too.
+
+        Without group verdicts there is a single verdict and the block is unused.
+        """
+        return self.global_verdict_judge if self.group_verdicts else None
 
     @property
     def reasoning_enabled(self) -> bool:
@@ -1105,6 +1131,7 @@ class JudgeConfig:
         sj_data = data.get("similarity_judge", {})
         vj_data = data.get("verdict_judge", {})
         rj_data = data.get("reasoning_judge", {})
+        gvj_data = data.get("global_verdict_judge")
 
         test_judge = _settings_from_dict(TestJudgeSettings, tj_data)
         similarity_judge = _settings_from_dict(SimilarityJudgeSettings, sj_data)
@@ -1138,6 +1165,10 @@ class JudgeConfig:
             similarity_judge=similarity_judge,
             verdict_judge=verdict_judge,
             reasoning_judge=reasoning_judge,
+            global_verdict_judge=(
+                None if gvj_data is None
+                else _settings_from_dict(FinalVerdictJudgeSettings, gvj_data)
+            ),
         )
 
     @classmethod

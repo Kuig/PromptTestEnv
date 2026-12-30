@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from prompttestenv.models import (
+    FinalVerdictJudgeSettings,
     REASONING_SCOPE_ALL,
     Candidate,
     CandidatePerformance,
@@ -160,6 +161,9 @@ def build_payload(project_dir: str, *, grouped: bool, filename: str) -> dict:
 
     judge_config = JudgeConfig()
     judge_config.reasoning_analysis = REASONING_SCOPE_ALL
+    if grouped:
+        judge_config.group_verdicts = True
+        judge_config.global_verdict_judge = FinalVerdictJudgeSettings("google", "big")
     path = generate_json_report(
         project_dir, rows, candidates, verdict,
         GlobalCriteria(mode="llm-judge", llm_judge_criteria="Be concise."),
@@ -208,7 +212,7 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
 
     def test_declared_schema_version_matches_the_exporter(self):
         payload = build_payload(self.project_dir, grouped=False, filename="version.json")
-        self.assertEqual(payload["schema_version"], "1.2")
+        self.assertEqual(payload["schema_version"], "1.3")
 
     def test_the_guard_actually_catches_an_undeclared_key(self):
         """Without this, a walker that silently passes everything looks like a green guard."""

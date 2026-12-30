@@ -9,13 +9,18 @@ from collections.abc import Callable, Mapping
 from functools import partial
 
 import prompttestenv.logger as logger
-from prompttestenv.api import _strip_code_fence, get_llm_response
+from prompttestenv.api import (
+    _strip_code_fence,
+    get_llm_response,
+    release_previous_candidate,
+)
 from prompttestenv.models import (
     TestCaseResult,
     Candidate,
     CandidatePerformance,
     JudgeConfig,
     DEFAULT_GROUP,
+    FinalVerdictJudgeSettings,
     NOT_MEASURED,
     REASONING_DIMENSIONS,
     REASONING_SCOPE_ALL,
@@ -651,6 +656,7 @@ def _verdict_max_tokens(provider: str) -> int | None:
 
 
 def _call_verdict_judge(
+    vj: VerdictJudgeSettings | FinalVerdictJudgeSettings,
     judge_config: JudgeConfig, sys_prompt: str, prompt: str, label: str,
 ) -> tuple[str, bool]:
     """Make one verdict call and check that it came back whole.
@@ -660,7 +666,8 @@ def _call_verdict_judge(
     reaching the cap is the sign that the text was cut.
 
     Args:
-        judge_config: JudgeConfig instance.
+        vj: The judge to call, the final verdict's or the other ones'.
+        judge_config: JudgeConfig instance, for the timeout.
         sys_prompt: Full system prompt.
         prompt: Full user prompt.
         label: What the call writes, for the log messages.
@@ -669,7 +676,9 @@ def _call_verdict_judge(
         ``(text, truncated)``: the reply with any wrapping code fence stripped,
         "" when there was none, which is an error already logged.
     """
-    vj = judge_config.verdict_judge
+    # A local model stays loaded until something lets it go, and two of them (the
+    # test judge and this one, or two verdict judges) may not fit in memory.
+    release_previous_candidate(vj.provider, vj.model)
     max_tokens = _verdict_max_tokens(vj.provider)
     result = get_llm_response(
         provider=vj.provider,
@@ -782,7 +791,7 @@ def _run_verdict_call(
     if stored and request_hash in stored:
         logger.log_info(f"Resumed from log: {label}.")
         return stored[request_hash]
-    text, truncated = _call_verdict_judge(judge_config, call_sys_prompt, prompt, label)
+    text, truncated = _call_verdict_judge(vj, judge_config, call_sys_prompt, prompt, label)
     if save is not None and text and not truncated:
         save(request_hash, text)
     return text
@@ -909,15 +918,16 @@ def generate_verdict(
             global_sys_prompt = (
                 f"{sys_prompt}\n\n{frontier_metadata()}" if frontier_shown else sys_prompt
             )
+            final_judge = judge_config.separate_final_judge or vj
             if SAVE_PAYLOAD_DEBUG_FILES:
                 save_verdict_debug_file(
                     project_dir, global_sys_prompt, global_prompt,
-                    vj.provider, vj.model, vj.temperature,
+                    final_judge.provider, final_judge.model, final_judge.temperature,
                     filename="verdict_prompt_debug_global.txt",
                 )
 
             global_response_text, _ = _call_verdict_judge(
-                judge_config, global_sys_prompt, global_prompt, "final verdict",
+                final_judge, judge_config, global_sys_prompt, global_prompt, "final verdict",
             )
             if not global_response_text:
                 return None

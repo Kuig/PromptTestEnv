@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from prompttestenv.config import AppConfig, ReasoningDimension, ReasoningSchema
 from prompttestenv.models import (
+    FinalVerdictJudgeSettings,
     NOT_MEASURED,
     REASONING_SCOPE_ALL,
     REASONING_SCOPE_NONE,
@@ -290,6 +291,12 @@ class TestReportStatsSurviveTheTemplate(unittest.TestCase):
         content = self._render()
         for figure in ("8.00", "6.00", "1.25", "150", "200"):
             self.assertIn(figure, content, f"{figure} did not survive the template")
+
+    def test_the_final_verdicts_own_judge_is_shown_only_when_used(self):
+        self.judge_config.global_verdict_judge = FinalVerdictJudgeSettings("google", "big-model")
+        self.assertNotIn("big-model", self._render())
+        self.judge_config.group_verdicts = True
+        self.assertIn("big-model", self._render())
 
     def test_combined_average_reaches_the_header_badge(self):
         self.assertIn("7.0", self._render())

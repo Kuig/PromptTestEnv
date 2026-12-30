@@ -43,6 +43,7 @@ from prompttestenv.models import (
     DEFAULT_GROUP,
     REASONING_SCOPES,
     Candidate,
+    FinalVerdictJudgeSettings,
     ReasoningJudgeSettings,
     SimilarityJudgeSettings,
     TestCase,
@@ -260,6 +261,11 @@ _JUDGE_BLOCK_KEYS = {
         "rj:provider": "provider", "rj:model": "model",
         "rj:thinking": "thinking",
     },
+    "global_verdict_judge": {
+        "gvj:provider": "provider", "gvj:model": "model",
+        "gvj:thinking": "thinking",
+        "gvj:safety": "disable_safety",
+    },
 }
 
 # Fields where None is a real, distinct setting that no number input can
@@ -272,6 +278,7 @@ _CANDIDATE_NULLABLES = (_TEMPERATURE,)
 _JUDGE_NULLABLES = {
     "test_judge": (("tj:temperature", *_TEMPERATURE),),
     "verdict_judge": (("vj:temperature", *_TEMPERATURE),),
+    "global_verdict_judge": (("gvj:temperature", *_TEMPERATURE),),
     "reasoning_judge": (
         ("rj:temperature", *_TEMPERATURE),
         ("rj:ctx", "context_size", int),
@@ -364,6 +371,43 @@ def _mirror_pickers() -> None:
             state[key] = pio.attachment_value(list(state[f"{key}:pick"]))
 
 
+def _block(name: str) -> dict:
+    """Read one judge block. Never creates it — see _harvest's block rule."""
+    existing = st.session_state.ed["draft"].judge.get(name)
+    return existing if isinstance(existing, dict) else {}
+
+
+def _field(block: dict, name: str, cls: type):
+    """A block field's current value, falling back to its REAL default.
+
+    Rendering a hardcoded "" for an absent key would make the harvest see a
+    change the user never made, and write the block out.
+    """
+    return block.get(name, pio.effective_default(cls, name))
+
+
+def _harvest_final_judge() -> None:
+    """Create or remove the final verdict's own judge, as its checkbox says.
+
+    A new block starts from the verdict judge's provider and model, the two it
+    must have. One that is unticked is set aside, so ticking again restores it.
+    """
+    name, key = "global_verdict_judge", _skey("gvj:on")
+    if key not in st.session_state:
+        return
+    ed = st.session_state.ed
+    judge = ed["draft"].judge
+    present = isinstance(judge.get(name), dict)
+    if st.session_state[key] and not present:
+        verdict_judge = _block("verdict_judge")
+        judge[name] = ed.pop("final_judge", None) or {
+            field: _field(verdict_judge, field, VerdictJudgeSettings)
+            for field in ("provider", "model")
+        }
+    elif present and not st.session_state[key]:
+        ed["final_judge"] = judge.pop(name)
+
+
 def _harvest() -> None:
     """Copy last run's widget values into the model, before rendering anything.
 
@@ -383,9 +427,12 @@ def _harvest() -> None:
         _harvest_row("test", row, _TEST_FIELDS, TestCase)
 
     draft.judge = _harvest_mapping(draft.judge, _JUDGE_TOP_KEYS, JudgeConfig)
+    _harvest_final_judge()
     for block_name, key_map in _JUDGE_BLOCK_KEYS.items():
         existing = draft.judge.get(block_name)
         if not isinstance(existing, dict) and existing is not None:
+            continue
+        if existing is None and block_name in pio.OPTIONAL_JUDGE_BLOCKS:
             continue
         merged = _harvest_mapping(existing or {}, key_map, pio.JUDGE_BLOCKS[block_name],
                                   _JUDGE_NULLABLES.get(block_name, ()))
@@ -565,6 +612,8 @@ def _prefetch_catalog() -> None:
              if isinstance(c, dict)}
     for block_name, cls in pio.JUDGE_BLOCKS.items():
         block = draft.judge.get(block_name)
+        if not isinstance(block, dict) and block_name in pio.OPTIONAL_JUDGE_BLOCKS:
+            continue
         block = block if isinstance(block, dict) else {}
         names.add(str(block.get("provider", pio.effective_default(cls, "provider"))).strip().lower())
     cache = _catalog_cache()
@@ -1034,21 +1083,6 @@ with tab_tests:
 
 # ── Judge config ──────────────────────────────────────────────────────────────
 
-def _block(name: str) -> dict:
-    """Read one judge block. Never creates it — see _harvest's block rule."""
-    existing = draft.judge.get(name)
-    return existing if isinstance(existing, dict) else {}
-
-
-def _field(block: dict, name: str, cls: type):
-    """A block field's current value, falling back to its REAL default.
-
-    Rendering a hardcoded "" for an absent key would make the harvest see a
-    change the user never made, and write the block out.
-    """
-    return block.get(name, pio.effective_default(cls, name))
-
-
 def _judge_common(block: dict, prefix: str, cls: type, *, safety: bool) -> None:
     """Render one judge block's shared fields. Renders only — see _harvest."""
     left, right = st.columns(2)
@@ -1147,7 +1181,7 @@ with tab_judge:
         st.text_area("Verdict template", value=_field(block, "verdict_template", VerdictJudgeSettings),
                      height=300, key=_skey("vj:template"))
         if not draft.judge.get("group_verdicts"):
-            st.info("Group verdicts are off, so the template below is unused.")
+            st.info("Group verdicts are off, so everything below is unused.")
         st.text_area("Global verdict template",
                      value=_field(block, "global_verdict_template", VerdictJudgeSettings),
                      height=300, key=_skey("vj:global"))
@@ -1155,6 +1189,14 @@ with tab_judge:
             "Both templates are appended verbatim after the data — braces are "
             "literal and there are no `{placeholders}` to fill in."
         )
+        has_final_judge = isinstance(draft.judge.get("global_verdict_judge"), dict)
+        st.checkbox("Use a different model for the final verdict", value=has_final_judge,
+                    key=_skey("gvj:on"),
+                    help="The prompts stay the ones above. The settings below apply whole: "
+                         "nothing is inherited from the verdict judge.")
+        if has_final_judge:
+            _judge_common(_block("global_verdict_judge"), "gvj", FinalVerdictJudgeSettings,
+                          safety=True)
 
     with st.expander("Reasoning judge"):
         st.info(

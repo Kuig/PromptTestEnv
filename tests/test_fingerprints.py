@@ -13,6 +13,7 @@ from unittest.mock import patch
 from prompttestenv.fingerprints import compare, eval_inputs, gen_inputs, verdict_inputs
 from prompttestenv.models import (
     Candidate,
+    FinalVerdictJudgeSettings,
     GlobalCriteria,
     JudgeConfig,
     LlmResult,
@@ -86,8 +87,10 @@ class TestClassificationGuard(unittest.TestCase):
         "reasoning_analysis": set(), "reasoning_judge": set(),
         # Blocks, checked field by field below.
         "global_criteria": None, "test_judge": None, "similarity_judge": None,
-        "verdict_judge": None,
+        "verdict_judge": None, "global_verdict_judge": None,
     }
+    FINAL_JUDGE = {f: {"verdict.final"} for f in (
+        "provider", "model", "temperature", "disable_safety", "thinking")}
     VALUES = {"file": "test_files/b.txt", "judge_type": "assert", "role": "baseline",
               "reasoning_analysis": "all", "temperature": 0.3}
 
@@ -146,6 +149,20 @@ class TestClassificationGuard(unittest.TestCase):
                 return _all_inputs(self.cand, self.test,
                                    dataclasses.replace(self.config, **{block: changed}))
             self._check(cls, table, build)
+
+    def test_the_final_verdicts_own_judge(self):
+        own = dataclasses.replace(
+            self.config, global_verdict_judge=FinalVerdictJudgeSettings("p", "own"))
+        self._check(FinalVerdictJudgeSettings, self.FINAL_JUDGE, lambda n: _all_inputs(
+            self.cand, self.test, dataclasses.replace(
+                own, global_verdict_judge=self._with(own.global_verdict_judge, n))))
+        # The verdict judge's settings then shape the group verdicts alone. Its
+        # system prompt is still shared.
+        self._check(VerdictJudgeSettings, {
+            **self.VERDICT_JUDGE,
+            **{f: {"verdict.judge"} for f in self.FINAL_JUDGE},
+        }, lambda n: _all_inputs(self.cand, self.test, dataclasses.replace(
+            own, verdict_judge=self._with(own.verdict_judge, n))))
 
     def test_similarity_judge(self):
         test = dataclasses.replace(self.test, judge_type="similarity")
@@ -399,17 +416,31 @@ class TestRunWithChanges(LoggerResetTestCase, ResidencyResetTestCase):
         self.judge["verdict_judge"]["model"] = "v3"
         self.assertEqual(self._bought("keep"), (0, 0, 0))
 
-    def test_a_new_final_prompt_reuses_the_stored_group_verdicts(self):
+    def test_a_new_final_prompt_or_judge_reuses_the_stored_group_verdicts(self):
+        changes = {
+            "prompt": lambda: self.judge["verdict_judge"].update(global_verdict_template="g2"),
+            "judge": lambda: self.judge.update(
+                global_verdict_judge={"provider": "ollama", "model": "own"}),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                self._check_group_verdicts_are_reused(change)
+
+    def _check_group_verdicts_are_reused(self, change):
         self.judge["group_verdicts"] = True
         grouped = json.dumps({"is_grouped": True, "global_verdict": "final",
                               "groups": [{"group_name": "Default", "verdict": "text"}]})
         self._save()
         with self._calls() as (_, _, verdict):
             verdict.return_value = grouped
-            run_project(str(self.dir), "md")
-        self.judge["verdict_judge"]["global_verdict_template"] = "g2"
+            run_project(str(self.dir), "md", force_restart=True)
+        change()
         self.assertEqual(self._bought(), (0, 0, 1))
         self.assertEqual(self.verdict_kwargs["known_group_verdicts"], {"Default": "text"})
+
+    def test_a_final_judge_without_group_verdicts_changes_nothing(self):
+        self.judge["global_verdict_judge"] = {"provider": "ollama", "model": "own"}
+        self.assertEqual(self._bought(), (0, 0, 0))
 
     def test_a_log_without_inputs_stops_and_can_be_adopted(self):
         lines = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]

@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from prompttestenv.models import (
+    FinalVerdictJudgeSettings,
     REASONING_SCOPE_ALL,
     Candidate,
     CandidatePerformance,
@@ -71,9 +72,18 @@ class TestGenerateJsonReport(unittest.TestCase):
 
     def test_writes_parsable_json_under_report_dir(self):
         payload = self._export()
-        self.assertEqual(payload["schema_version"], "1.2")
+        self.assertEqual(payload["schema_version"], "1.3")
         self.assertIn("Baseline", payload["aggregate"])
         self.assertEqual([t["test_id"] for t in payload["test_cases"]], ["t1"])
+
+    def test_the_final_verdicts_own_judge_is_reported_only_when_used(self):
+        self.judge_config.global_verdict_judge = FinalVerdictJudgeSettings("google", "big")
+        self.assertIsNone(self._export()["configuration"]["global_verdict_judge"])
+        self.judge_config.group_verdicts = True
+        self.assertEqual(self._export()["configuration"]["global_verdict_judge"], {
+            "provider": "google", "model": "big", "temperature": None,
+            "disable_safety": True, "thinking": "default",
+        })
 
     def test_pooled_figures_match_the_record_they_describe(self):
         agg = self._export()["aggregate"]["Baseline"]
