@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   judge or the reasoning judge, scored against a known good answer. It is a
   starting point for choosing a local model for each role, and its `README.md`
   says how to add your own items.
+- `Examples/QuickComparison`, the smallest useful project: two system prompts,
+  three tests, a two-key `judge_config.json` and no judge call. The README has a
+  new Quick start section built on it.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
   adapt one in the project editor, and which file or test shows which feature.
 - `docs/writing-judges.md`, a guide to writing rubrics, `assert` lambdas and
@@ -64,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and asks what to do;
   - a new verdict judge or prompt costs only the verdict calls;
   - delays, the timeout, `group`, `role` and formatting outdate nothing.
+- The HTML report names the test judge only when some score uses it.
 - A local model still loaded from the previous phase is released before a
   verdict call that uses another one.
 - Editing a project that has been run is no longer refused or confirmed. The
@@ -117,6 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of being cut short silently.
 - The error shown when the verdict fails says to run the project again. It
   suggested `render`, which never calls the verdict judge.
+- Project editor: a `judge_config.json` without `max_response_timeout_seconds`
+  no longer gets one of 300 seconds added. The default is 240.
 
 ## [0.3.0] - 2026-12-04
 

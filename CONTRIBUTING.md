@@ -129,7 +129,9 @@ the pipeline still wants one real run behind it. In increasing order of cost:
   calls. Add `--no-verdict` when the log holds no verdict.
 - `prompttestenv analyze <project>` when you touched the reasoning analysis.
   Judge calls only, no generation.
+- `prompttestenv run Examples/QuickComparison` for generation and an HTML report
+  with no judge at all: 18 responses of a few tokens each.
 - `prompttestenv run tests/fixtures/QuickTest --output-mode winner_only` for the
-  cheapest full pipeline, which skips the verdict judge.
+  cheapest pipeline with a test judge, which skips the verdict judge.
 - `prompttestenv run tests/fixtures/FeaturesTest --output-mode html` when the
   change could affect grouping, judge dispatch or the report itself.

@@ -893,5 +893,14 @@ class TestGroupClustersFile(SharedLayerTestCase):
         self.assertEqual(pio.externally_modified(self.draft), [pio.GROUP_CLUSTERS_FILE])
 
 
+class TestShippedExamples(unittest.TestCase):
+    def test_every_example_is_a_valid_project(self):
+        folders = [p for p in (Path(__file__).parents[1] / "Examples").iterdir() if p.is_dir()]
+        self.assertTrue(folders)
+        for folder in folders:
+            with self.subTest(folder.name):
+                self.assertEqual(pio.validate(pio.load_project(folder)), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

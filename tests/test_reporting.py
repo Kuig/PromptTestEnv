@@ -177,6 +177,19 @@ class TestGenerateHtmlReport(unittest.TestCase):
         # .file-badge is a stylesheet rule, always present — the link is not.
         self.assertNotIn('<span class="file-badge">', Path(html_file).read_text(encoding="utf-8"))
 
+    def test_the_test_judge_is_named_only_when_something_uses_it(self):
+        for judge_type, mode, named in (
+            ("llm-judge", "none", True), ("assert", "llm-judge", True), ("assert", "none", False),
+        ):
+            with self.subTest(judge_type, mode=mode):
+                self.results[0].judge_type = judge_type
+                html_file = generate_html_report(
+                    self.project_dir, self.results, self.candidates, "Plain verdict text.",
+                    GlobalCriteria(mode=mode), self.judge_config, filename="judge.html",
+                )
+                page = Path(html_file).read_text(encoding="utf-8")
+                self.assertEqual("Test Judge Configuration" in page, named)
+
     def test_grouped_json_verdict_renders_details_blocks(self):
         grouped_verdict = json.dumps({
             "is_grouped": True,

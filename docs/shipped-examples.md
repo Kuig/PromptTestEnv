@@ -7,6 +7,7 @@ project directory, the same shape `prompttestenv init` creates, plus a
 
 | Example | Tests | What it shows |
 | --- | --- | --- |
+| [QuickComparison](../Examples/QuickComparison/README.md) | 3 | The smallest useful project: two system prompts on the same model, scored by one-line `assert`s, with a report of plots and tables and no judge call at all. Start here. |
 | [ModelsBenchmark](../Examples/ModelsBenchmark/README.md) | 24 in 12 groups | A reduced multi-benchmark comparison of candidate models: reasoning, coding, instruction following, factual calibration, long context, bias, emotional and moral judgement, safety, vision and trick questions. |
 | [PaperReviewer](../Examples/PaperReviewer/README.md) | 2 papers, one group each | Not a benchmark: a panel of reviewer personas reviews two published papers (PDF), and the verdict judge merges their reports into one review per paper plus an index. |
 | [JudgesBenchmark](../Examples/JudgesBenchmark/README.md) | 30 in 5 groups | The candidates are tested as judges: each test is one call of the test judge, the verdict judge or the reasoning judge, scored against a known good answer. A starting point for choosing a local judge. |
@@ -103,6 +104,10 @@ feature is written, open the items that use it:
 | Per-group verdicts with metric notes | `judge_config.json` (`group_verdicts`, `verdict_template`) |
 | Efficiency frontiers by cluster | `group_clusters.json` |
 
+QuickComparison shows how little is required: a two-key `judge_config.json`
+(`write_verdict: false`), `assert` lambdas with partial credit, and candidates
+that differ only in `system_prompt_file`.
+
 PaperReviewer shows the opposite end: the framework bent to a task that is not
 a comparison at all, as described in `HOWTO.md` > Hacking the Framework.
 
@@ -134,7 +139,7 @@ Every option these files use is documented in `HOWTO.md`.
 
 ## Licences
 
-The examples redistribute items from public benchmarks and published papers
-under their own licences. Each example lists its sources in an
+Except for QuickComparison, which is original, the examples redistribute items
+from public benchmarks and published papers under their own licences. Each lists its sources in an
 `ATTRIBUTIONS.md` and ships the licence texts in `LICENSES/`; keep both with
 any copy you redistribute.

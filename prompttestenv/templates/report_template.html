@@ -301,6 +301,7 @@
                 <span style="color: #6c757d; font-style: italic;">Global evaluation disabled.</span>
             {% endif %}
         </div>
+        {% if global_criteria.mode == 'llm-judge' or results | selectattr('judge_type', 'equalto', 'llm-judge') | list %}
         <div style="margin-top:15px; border-top:1px solid #ccc; padding-top:10px;">
             <b>Test Judge Configuration:</b><br>
             Model: <b>{{ judge_config.test_judge.model }}</b> | 
@@ -308,6 +309,7 @@
             Safety: <b>{{ "🔴 Disabled" if judge_config.test_judge.disable_safety else "🟢 Default" }}</b> | 
             Thinking: <b>{{ format_thinking_value(judge_config.test_judge.thinking) }}</b>
         </div>
+        {% endif %}
         {% if has_verdict %}
         <div style="margin-top:10px; border-top:1px dashed #ccc; padding-top:10px;">
             <b>Verdict Judge Configuration:</b><br>

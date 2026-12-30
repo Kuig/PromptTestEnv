@@ -1117,7 +1117,7 @@ with tab_judge:
                             key=_skey("jc:rep_delay"))
         with right:
             st.number_input("Response timeout (s)", min_value=1.0, step=10.0,
-                            value=float(draft.judge.get("max_response_timeout_seconds", 300)),
+                            value=float(draft.judge.get("max_response_timeout_seconds", 240)),
                             key=_skey("jc:timeout"))
             st.number_input("Delay between evaluations (s)", min_value=0.0, step=0.5,
                             value=float(draft.judge.get("evaluation_delay_seconds", 2)),

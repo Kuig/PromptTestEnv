@@ -1,0 +1,2 @@
+Classify the support ticket as billing, technical or other.
+Answer with that single word in lowercase, and nothing else.

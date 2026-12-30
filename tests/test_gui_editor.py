@@ -647,6 +647,19 @@ class TestRunImpact(EditorTestCase):
         self.assertIn("Every stored result still matches", self._sidebar(at, "caption"))
 
 
+class TestMinimalJudgeConfig(EditorTestCase):
+    def test_opening_and_browsing_adds_no_default_to_the_file(self):
+        """Every widget must show the default the run uses, or the next rerun writes it."""
+        path = Path(self.project_dir) / "judge_config.json"
+        path.write_text('{"repetitions": 3, "write_verdict": false}', encoding="utf-8")
+        at = self._app()
+        at.run()
+        at.run()
+        self.assertEqual(list(at.exception), [])
+        self.assertEqual(at.session_state["ed"]["draft"].judge, {"repetitions": 3, "write_verdict": False})
+        self.assertEqual(at.number_input(key=self._key(at, "jc:timeout")).value, 240.0)
+
+
 class TestWriteVerdict(EditorTestCase):
     def test_unticking_writes_the_key_and_says_the_judge_is_idle(self):
         path = Path(self.project_dir) / "judge_config.json"

@@ -1,0 +1,20 @@
+[
+    {
+        "id": "double_charge",
+        "prompt": "I was charged twice for my March subscription. Can you refund one of the two payments?",
+        "judge_type": "assert",
+        "criteria": "s: (10, 'label only') if s.strip() == 'billing' else (5, 'right label, extra text') if 'billing' in s.lower() else (1, 'wrong label')"
+    },
+    {
+        "id": "export_crash",
+        "prompt": "The app closes by itself every time I open the export page.",
+        "judge_type": "assert",
+        "criteria": "s: (10, 'label only') if s.strip() == 'technical' else (5, 'right label, extra text') if 'technical' in s.lower() else (1, 'wrong label')"
+    },
+    {
+        "id": "office_visit",
+        "prompt": "Do you have an office in Lisbon that I could visit?",
+        "judge_type": "assert",
+        "criteria": "s: (10, 'label only') if s.strip() == 'other' else (5, 'right label, extra text') if 'other' in s.lower() else (1, 'wrong label')"
+    }
+]

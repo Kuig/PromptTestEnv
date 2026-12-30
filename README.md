@@ -59,6 +59,36 @@ Ollama need no key. Full table in [docs/configuration.md](docs/configuration.md)
 
 ---
 
+## Quick start
+
+PromptTestEnv has many options, but two prompts, three tests and a page of plots
+and tables need very little. This is
+[`Examples/QuickComparison`](Examples/QuickComparison/README.md), a project
+folder with two system prompts for the same model:
+
+```json
+[
+    {"name": "Plain",  "provider": "google", "model": "gemini-3.1-flash-lite", "system_prompt_file": "plain.txt"},
+    {"name": "Strict", "provider": "google", "model": "gemini-3.1-flash-lite", "system_prompt_file": "strict.txt"}
+]
+```
+
+three entries like this one (shortened) in `test_cases.json`, each checked by one line of Python:
+
+```json
+{"id": "double_charge", "prompt": "I was charged twice for my March subscription. [...]",
+ "judge_type": "assert", "criteria": "s: (10, 'ok') if s.strip() == 'billing' else (1, 'no')"}
+```
+
+and `{"repetitions": 3, "write_verdict": false}` as the whole `judge_config.json`.
+No judge LLM is involved. Put your own model in `candidates.json` and run it:
+
+```powershell
+prompttestenv run Examples/QuickComparison
+```
+
+---
+
 ## Configuration
 
 | File | Purpose |
@@ -75,12 +105,7 @@ and the self-describing header of the verdict payload. All of it has to be
 identical everywhere, otherwise two reports are not comparable, so it is
 deliberately not per-project and not editable from `judge_config.json`.
 
-> **Note:** this `config.json` is **versioned**, not git-ignored, and ships no
-> `config.json.example`, which is the opposite of what a file of that name
-> usually does. It is deliberate: the file contains no credentials, only the
-> measurement instrument, which must be the same for anyone who clones the repo.
-> Every key, its default and the three-step lookup that resolves the file are in
-> [docs/configuration.md](docs/configuration.md).
+Every key is in [docs/configuration.md](docs/configuration.md).
 
 `candidates.json`, `judge_config.json` and `test_cases.json` are mandatory: a
 `run` or `render` fails with a clear error if any is missing.

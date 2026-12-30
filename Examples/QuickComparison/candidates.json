@@ -1,0 +1,14 @@
+[
+    {
+        "name": "Plain",
+        "provider": "google",
+        "model": "gemini-3.1-flash-lite",
+        "system_prompt_file": "plain.txt"
+    },
+    {
+        "name": "Strict",
+        "provider": "google",
+        "model": "gemini-3.1-flash-lite",
+        "system_prompt_file": "strict.txt"
+    }
+]
