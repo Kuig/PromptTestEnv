@@ -190,7 +190,7 @@ have one file per run, so the previous verdict stays in `Report/`.
 ## Local models as judges
 
 A judge is called once or twice for every response, so a local one is attractive.
-These notes come from one internal benchmark (eight models from 2B to 27B, three
+These notes come from one internal benchmark (nine models from 2B to 35B, three
 repetitions, one machine). Take them as things to check, not as general results.
 
 - **Scoring against a clear rubric is the easy role.** Every model tested was
@@ -211,8 +211,9 @@ repetitions, one machine). Take them as things to check, not as general results.
 ### A local reasoning judge
 
 The [reasoning analysis](../HOWTO.md#reasoning_judge-options-judge_configjson) is the role where a mid-size local model
-came closest to the remote judges. This is the setup that did best for its cost
-in the same benchmark:
+came closest to the remote judges. This is a light setup that did well for its
+cost in the same benchmark. If you have about 37 GB of memory for the model,
+`qwen4:35b-a3b` with the same settings did better:
 
 ```json
 "reasoning_analysis": "best",
@@ -239,23 +240,44 @@ scoring the sentences of a 250-sentence trace, from the mean time of one call:
 | `gemma4:26b` | `split` | 40 | 7.6 | 67 s | about 23 min |
 | `gemma4:26b` | `split` | 10 | 8.2 | 43 s | about 53 min |
 | `qwen3.8:27b` | `split` | 40 | 7.8 | 179 s | about 63 min |
+| `qwen4:35b-a3b` | `split` | 40 | 8.4 | 36 s | about 13 min |
+| `qwen4:35b-a3b` | `joint` | 40 | 8.1 | 75 s | about 9 min |
+
+`qwen4:35b-a3b` did not fit in the graphics card of the test machine and ran
+mostly on the CPU, so its times can change a lot elsewhere.
 
 - **Set `max_units_per_call`.** The default is 150. Going from 10 to 40 sentences
-  in `split` mode cost from nothing to 0.8 points, for about half the time or
-  less. At 120, in an earlier round with other prompts, no model did better than
-  at 10.
-- **Prefer `split`, unless time matters more.** On average `split` was ahead of
-  `joint` with all four models and both window sizes, usually by about half a
-  point. It was not ahead on every trace. `joint` takes less than half the time
-  with `gemma4:12b`.
+  in `split` mode cost at most 0.8 points, and nothing with the two largest
+  models, for about 60% of the time or less. At 120, in an earlier round with
+  other prompts, no model did better than at 10.
+- **Prefer `split`, unless time matters more.** At 40 sentences `split` was ahead
+  of `joint` with all five models, usually by about half a point. It was not
+  ahead on every trace. `joint` takes less than half the time with
+  `gemma4:12b`.
 - **Choose one mode and keep it.** A local judge gives different profiles in the
   two modes, so do not compare projects analysed in different ones.
 - **Be careful with `presentation` in `joint` mode.** On a trace full of checks
-  on a rule of form (counting capital letters), three of the four models often
+  on a rule of form (counting capital letters), three of the five models often
   missed that those sentences are about form too, and the same model could go
   from almost all to almost none between repetitions.
 - **`gemma4:12b` sees too much `framing`.** It was its weakest dimension, with a
   coverage about 15 points off on average.
+- **Decide what a self-correction is for you.** `autocorrect` counts the sentences
+  where the model goes back on something, and judges draw that line in different
+  places. On one trace full of "wait, let me check", two strong remote judges
+  cited 3 to 5 sentences, the ones where something changed; `gemma4:12b` cited 2
+  or 3, and `qwen4:35b-a3b` between 5 and 26, because it often counted the checks
+  that changed nothing. If you want hesitations too, `qwen4:35b-a3b` was the
+  closest to that reading, but it still found only about half of them, and its
+  count moved a lot between repetitions. If you want real changes of mind,
+  `qwen3.8:27b` was the closest to the remote judges, and much slower. In both
+  cases compare counts only between projects analysed by the same judge.
+- **Check self-corrections on traces that quote someone.** Two of the five models
+  took corrections made by a person in the input text for the model's own, and
+  this is wrong under either reading.
+- **Alternatives are often missed.** `qwen3.8:27b` and `qwen4:35b-a3b` found most
+  of the alternatives the remote judges agreed on. The other three missed most of
+  them, so a low `alt_path` from those says little.
 - **A very small model may not follow the format.** In `split` mode
   `qwen3.5:4b` was close to the others when it answered, but about one answer in
   fifteen, over both modes, had no usable scores.
@@ -297,3 +319,4 @@ Local reasoning judge:
 - [ ] `max_units_per_call` is set, and small enough for the model.
 - [ ] Every project to compare uses the same `dimension_mode`.
 - [ ] `context_size` is set, so a long trace is not cut or refused.
+- [ ] You read a few cited self-corrections, and they are what you want to count.

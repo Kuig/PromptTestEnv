@@ -37,8 +37,11 @@ What to keep in mind when reading the report:
   `judge_config.json` list them. `rs_humaneval_*_presentation`, for example, has no sentence about form, so it only
   catches a judge that sees form where there is none. `rs_eqbench_*_presentation` has many, mixed with others, and there
   no constant answer earns more than 3.
-- The two `Reasoning: metrics` tests score how many sentences were cited, not which ones. Their golds are averages of
-  two judges, so 9 is the highest score a candidate can get.
+- The two `Reasoning: metrics` tests look at which sentences are cited: those most readings of two strong judges agree on
+  must be found, and those none of them cites are wrong. In `rm_frames_short` the judges agree on none, so it only
+  catches invented findings.
+- Whether a "wait" that changes nothing is a self-correction is a matter of definition. Citing one costs nothing, but the
+  Notes count them ("only hesitations"): a judge that cites many will report higher self-correction counts.
 - There are 2 to 9 tests per group. That is enough to discard an unsuitable judge, not to rank two close ones.
 
 `docs/writing-judges.md` > Local models as judges has advice on using a local model in each role, with a starting
