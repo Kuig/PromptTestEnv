@@ -144,6 +144,20 @@ class TestMdToHtml(unittest.TestCase):
     def test_html_special_chars_are_escaped(self):
         self.assertIn("&lt;script&gt;", md_to_html("<script>"))
 
+    def test_markers_inside_words_code_and_links_are_text(self):
+        for source in ("qwen_3_32b and llama_4_8b", "a*b*c", "2 * 3 * 4"):
+            with self.subTest(source=source):
+                self.assertEqual(md_to_html(source), source)
+        self.assertEqual(md_to_html("`a *b* _c_`"), "<code>a *b* _c_</code>")
+        self.assertEqual(md_to_html("[the *page*](http://x/_a_/b)"),
+                         '<a href="http://x/_a_/b">the <em>page</em></a>')
+        self.assertNotIn("\x00", md_to_html("![`x`](y.png)"))
+
+    def test_an_indented_table_keeps_its_columns_aligned(self):
+        html = md_to_html("  | A | B |\n  |---|---|\n  | qwen_3_b | |\n  | 1 | 2 |")
+        self.assertIn("<th>A</th><th>B</th></tr>", html)
+        self.assertIn("<tr><td>qwen_3_b</td><td></td></tr><tr><td>1</td><td>2</td></tr>", html)
+
 
 class TestGenerateHtmlReport(unittest.TestCase):
     def setUp(self):
@@ -172,6 +186,30 @@ class TestGenerateHtmlReport(unittest.TestCase):
         self.assertIn("Baseline", content)
         # score 9.0 -> get_badge_class() renders "top-score" as the badge's CSS class
         self.assertIn('class="score-val top-score"', content)
+
+    def _page(self, name):
+        return Path(generate_html_report(
+            self.project_dir, self.results, self.candidates, None,
+            self.global_criteria, self.judge_config, filename=name,
+        )).read_text(encoding="utf-8")
+
+    def test_an_unmeasured_time_or_token_count_is_not_a_zero(self):
+        perf = self.results[0].candidates_perf["Baseline"]
+        perf.times, perf.tokens, perf.reasoning_tokens = [-1.0], [-1], [-1]
+        page = self._page("unmeasured.html").split("<body>")[1]
+        self.assertIn("N/A", page)
+        self.assertNotIn("0.00s", page)
+
+    def test_a_candidate_without_data_is_not_a_zero(self):
+        self.candidates.append(Candidate(name="Idle", provider="google", model="g"))
+        page = self._page("idle.html").split("<body>")[1]
+        self.assertNotIn(">0.00<", page)
+        self.assertNotIn("low-score", page)
+        self.assertIn("No response recorded.", page)
+
+    def test_a_broken_unicode_character_does_not_block_the_report(self):
+        self.results[0].candidates_perf["Baseline"].best.output = "half \ud83d emoji"
+        self.assertIn("half ? emoji", self._page("surrogate.html"))
 
     def test_every_attachment_gets_its_own_link(self):
         self.results[0].files_used = ["test_files/a.txt", "test_files/b.md"]
@@ -488,7 +526,7 @@ class TestScoreTables(unittest.TestCase):
         matrix = matrix[:matrix.index("</table>")]
         self.assertLess(matrix.index("<td>Top"), matrix.index("<td>Low"))
         self.assertIn(">8.50</span></td>", matrix)
-        self.assertIn(">3.00</span> (1/2)</td>", matrix)
+        self.assertIn(">3.00</span> (1/2 tests)</td>", matrix)
         self.assertIn("<td>N/A</td>", matrix)
 
     def test_without_a_verdict_the_figures_stay_and_the_judges_go(self):

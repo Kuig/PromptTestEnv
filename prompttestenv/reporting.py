@@ -18,6 +18,8 @@ from prompttestenv.models import (
     pool_by_candidate,
     project_name,
     format_temperature,
+    format_mean_std,
+    partial_coverage,
     render_measured,
     JudgeConfig,
     TestCaseResult,
@@ -157,57 +159,78 @@ def format_cost_per_point(cost: float) -> str:
     return render_measured(cost, f"{cost:.0f}")
 
 
-def md_to_html(md_text):
-    def _process_table(match):
-        block = match.group(0).strip()
-        rows = block.split('\n')
-        if len(rows) < 2: return block
-        headers = [h.strip() for h in rows[0].strip('|').split('|')]
-        html_parts = ['<table border="1">', '<thead>', '<tr>']
-        for h in headers: html_parts.append(f'<th>{h}</th>')
-        html_parts.append('</tr></thead><tbody>')
-        for row in rows[2:]:
-            html_parts.append('<tr>')
-            cells = [c.strip() for c in row.strip('|').split('|')]
-            if len(cells) < len(headers): cells += [''] * (len(headers) - len(cells))
-            for c in cells: html_parts.append(f'<td>{c}</td>')
-            html_parts.append('</tr>')
-        html_parts.append('</tbody></table>\n')
-        return "".join(html_parts)
+_TABLE_RE = re.compile(
+    r"(?:^[ \t]*\|.*\|[ \t]*\n)(?:^[ \t]*\|[\s\-:|]+\|[ \t]*\n)(?:^[ \t]*\|.*\|[ \t]*(?:\n|$))*",
+    re.MULTILINE,
+)
 
+
+def _table_to_html(match: re.Match) -> str:
+    def cells(row: str) -> list[str]:
+        return [cell.strip() for cell in row.strip().removeprefix("|").removesuffix("|").split("|")]
+
+    header, _, *body = match.group(0).strip().split("\n")
+    headers = cells(header)
+    parts = ['<table border="1"><thead><tr>', *(f"<th>{h}</th>" for h in headers), "</tr></thead><tbody>"]
+    for row in map(cells, body):
+        row += [""] * (len(headers) - len(row))
+        parts += ["<tr>", *(f"<td>{cell}</td>" for cell in row), "</tr>"]
+    return "".join(parts) + "</tbody></table>\n"
+
+
+def md_to_html(md_text: str) -> str:
+    """Convert the Markdown a verdict judge writes to HTML.
+
+    A small subset, but it must leave names alone: a marker inside a word
+    (qwen_3_32b), in code or in a link's address is text, not emphasis.
+    """
     # quote=True (the default): the link rule below builds href="..." out
     # of this same text, so an unescaped quote in a verdict the judge wrote
     # would close the attribute and inject markup.
-    output = html.escape(md_text)
-    output = re.sub(r'```(.*?)```', r'<pre><code>\1</code></pre>', output, flags=re.DOTALL)
-    table_pattern = r'(?:^\s*\|.*?\|\s*\n)(?:^\s*\|[\s\-\:\|]+\|\s*\n)(?:^\s*\|.*?\|\s*(?:\n|$))*'
-    output = re.sub(table_pattern, _process_table, output, flags=re.MULTILINE)
-    output = re.sub(r'`(.*?)`', r'<code>\1</code>', output)
-    output = re.sub(r'^\s*[\-\*]\s+(.*?)$', r'<li>\1</li>', output, flags=re.MULTILINE)
-    output = re.sub(r'(<li>.*?</li>(\n\s*<li>.*?</li>)*)', r'<ul>\n\1\n</ul>', output, flags=re.MULTILINE)
-    for i in range(6, 0, -1):
-        pattern = r'^#{' + str(i) + r'}\s+(.*?)$'
-        output = re.sub(pattern, r'<h' + str(i) + r'>\1</h' + str(i) + r'>', output, flags=re.MULTILINE)
-    output = re.sub(r'!\[(.*?)\]\((.*?)\)', r'<img src="\2" alt="\1">', output)
-    output = re.sub(r'\[(.*?)\]\((.*?)\)', r'<a href="\2">\1</a>', output)
-    output = re.sub(r'\*\*(.*?)\*\*', r'<strong>\1</strong>', output)
-    output = re.sub(r'__(.*?)__', r'<strong>\1</strong>', output)
-    output = re.sub(r'\*(.*?)\*', r'<em>\1</em>', output)
-    output = re.sub(r'_(.*?)_', r'<em>\1</em>', output)
-    output = output.replace('\n\n', '<br>')
+    output = html.escape(md_text.replace("\x00", ""))
+    kept: list[str] = []
+
+    def keep(text: str) -> str:
+        """Put text out of the reach of the rules below, until the last line."""
+        kept.append(text)
+        return f"\x00{len(kept) - 1}\x00"
+
+    output = re.sub(
+        r"```(.*?)```", lambda m: keep(f"<pre><code>{m[1]}</code></pre>"), output, flags=re.DOTALL,
+    )
+    output = re.sub(r"`([^`\n]+)`", lambda m: keep(f"<code>{m[1]}</code>"), output)
+    output = _TABLE_RE.sub(_table_to_html, output)
+    output = re.sub(r"^\s*[\-\*]\s+(.*?)$", r"<li>\1</li>", output, flags=re.MULTILINE)
+    output = re.sub(r"(<li>.*?</li>(\n\s*<li>.*?</li>)*)", r"<ul>\n\1\n</ul>", output, flags=re.MULTILINE)
+    output = re.sub(
+        r"^(#{1,6})\s+(.*?)$", lambda m: f"<h{len(m[1])}>{m[2]}</h{len(m[1])}>", output,
+        flags=re.MULTILINE,
+    )
+    output = re.sub(r"!\[(.*?)\]\((.*?)\)", lambda m: keep(f'<img src="{m[2]}" alt="{m[1]}">'), output)
+    output = re.sub(
+        r"\[(.*?)\]\((.*?)\)", lambda m: keep(f'<a href="{m[2]}">') + m[1] + "</a>", output,
+    )
+    for marker, tag in ((r"\*\*", "strong"), ("__", "strong"), (r"\*", "em"), ("_", "em")):
+        output = re.sub(
+            rf"(?<!\w){marker}(?=\S)(.+?)(?<=\S){marker}(?!\w)", rf"<{tag}>\1</{tag}>", output,
+        )
+    output = output.replace("\n\n", "<br>")
+    # Backwards, since what was kept later can hold what was kept earlier.
+    for index in reversed(range(len(kept))):
+        output = output.replace(f"\x00{index}\x00", kept[index])
     return output
 
 
-def _stat_cell(values: list, form: str, unit: str = "", with_std: bool = False) -> str:
-    """One measured quantity as a table cell, "N/A" when nothing measured it.
-
-    Reads the raw list rather than the record's *_mean properties, whose
-    default for tokens and times is 0: here a 0 has to mean a measured zero.
-    """
+def _stat_cell(
+    values: list, form: str, unit: str = "", with_std: bool = False, note: str = "",
+) -> str:
+    """One measured quantity as a table cell, "N/A" when nothing measured it."""
     mean, std = calculate_stats(values, default_val=-1.0)
     text = f"{mean:{form}}{unit}"
     if with_std:
         text += f" &plusmn; {std:{form}}{unit}"
+    if note:
+        text += f" ({note})"
     return f"<td>{render_measured(mean, text)}</td>"
 
 
@@ -225,7 +248,8 @@ def render_score_table(
     """
     rows = "".join(
         f"<tr><td>{html.escape(name)}</td>"
-        + _stat_cell(perf.scores, ".2f", with_std=True)
+        + _stat_cell(perf.scores, ".2f", with_std=True,
+                     note=partial_coverage(perf.tests_measured, perf.tests))
         + _stat_cell(perf.global_scores, ".2f")
         + _stat_cell(perf.times, ".2f", "s")
         + _stat_cell(perf.tokens, ",.0f")
@@ -246,26 +270,28 @@ def render_group_matrix(frontiers: FrontierPanels) -> str:
     The overall mean comes right after the name, ahead of the groups, so it
     stays in sight when a project with many groups makes the table scroll.
     """
-    def score(value: float, note: str = "") -> str:
+    def score(value: float, coverage: str) -> str:
         if value < 0:
             return f"<td>{render_measured(value, '')}</td>"
+        note = f" ({coverage})" if coverage else ""
         return f'<td><span class="{get_badge_class(value)}">{value:.2f}</span>{note}</td>'
 
+    def group_cell(perf: CandidatePerformance) -> str:
+        return score(perf.score_mean, partial_coverage(perf.tests_measured, perf.tests))
+
     groups = frontiers.group_stats
-    rows = []
-    for row in frontiers.ranking:
-        # Same "(2/3)" the frontier plots use for a candidate some group lacks.
-        note = f" ({row.n}/{len(groups)})" if 0 < row.n < len(groups) else ""
-        rows.append(
-            f"<tr><td>{html.escape(row.candidate)}</td>" + score(row.task, note)
-            + "".join(score(stats[row.candidate].score_mean) for stats in groups.values())
-            + "</tr>"
-        )
+    rows = [
+        f"<tr><td>{html.escape(row.candidate)}</td>" + score(row.task, row.coverage)
+        + "".join(group_cell(stats[row.candidate]) for stats in groups.values())
+        + "</tr>"
+        for row in frontiers.ranking
+    ]
     headers = "".join(f"<th>{html.escape(name)}</th>" for name in groups)
     return (
         '<div class="score-scroll"><table class="score-table score-matrix">'
         "<caption>Mean task score by group. Mean is the mean of the group means, so every "
-        "group weighs the same.</caption>"
+        "group weighs the same. A count of tests marks a mean that leaves some out, which is "
+        "not comparable with the others.</caption>"
         f"<thead><tr><th>Candidate</th><th>Mean</th>{headers}</tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></div>"
     )
@@ -391,6 +417,7 @@ def generate_html_report(
     # payload and this template, so the two surfaces cannot show different
     # text for the same sentinel.
     env.filters["measured"] = lambda text, value: render_measured(value, text)
+    env.globals["mean_std"] = format_mean_std
     template = env.from_string(template_text)
     html_content = template.render(
         project_name=project_name(project_dir),
@@ -414,6 +441,7 @@ def generate_html_report(
     report_dir = os.path.join(project_dir, "Report")
     os.makedirs(report_dir, exist_ok=True)
     html_file = os.path.join(report_dir, filename)
-    with open(html_file, "w", encoding="utf-8") as f: 
+    # A model can return half of a surrogate pair, which UTF-8 cannot hold.
+    with open(html_file, "w", encoding="utf-8", errors="replace") as f:
         f.write(html_content)
     return html_file

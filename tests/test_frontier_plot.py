@@ -36,7 +36,7 @@ class TestRenderPanelSvg(unittest.TestCase):
         self.points = [
             fr.PanelPoint("fast <bad>", 2.0, 5.0, 2, on_front=True),
             fr.PanelPoint("slow & good", 200.0, 9.5, 2, on_front=True),
-            fr.PanelPoint("dominated", 100.0, 4.0, 1),
+            fr.PanelPoint("dominated", 100.0, 4.0, 1, tests_measured=1, tests=2),
         ]
         # The same, plus a second role whose single point is its own frontier.
         self.two_roles = [*self.points,
@@ -48,7 +48,15 @@ class TestRenderPanelSvg(unittest.TestCase):
         texts = [t.text for t in root.iter(f"{SVG_NS}text")]
         self.assertIn("fast <bad>", texts)
         self.assertIn("slow & good", texts)
-        self.assertIn("dominated (1/2)", texts)
+        self.assertIn("dominated (1/2 tests)", texts)
+
+    def test_every_axis_has_at_least_two_labels(self):
+        for lo, hi in ((4.1, 4.3), (0.5, 0.9), (3, 900), (20, 29)):
+            with self.subTest(x=(lo, hi)):
+                self.assertGreater(len(fp._log_ticks(lo * 0.8, hi * 1.25)), 1)
+        for lo, hi in ((7.1, 7.9), (6.2, 8.4), (1, 10)):
+            with self.subTest(y=(lo, hi)):
+                self.assertGreater(len(fp._y_ticks(lo, hi)), 1)
 
     def test_frontier_line_uses_one_gradient_per_segment(self):
         root = _parse(fp.render_panel_svg(_panel(self.points)))

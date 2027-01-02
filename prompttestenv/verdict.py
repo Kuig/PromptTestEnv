@@ -28,7 +28,9 @@ from prompttestenv.models import (
     REASONING_SCOPE_BEST_WORST,
     REASONING_SCOPE_WORST,
     VerdictJudgeSettings,
+    format_mean_std,
     format_temperature,
+    partial_coverage,
     pool_by_candidate,
     render_measured,
 )
@@ -50,17 +52,6 @@ from prompttestenv.verdict_payload import _build_metadata, frontier_metadata
 # constant rather than a judge_config.json knob: it controls a local debugging
 # side effect, not anything about the benchmark itself.
 SAVE_PAYLOAD_DEBUG_FILES = True
-
-# Output cap of a verdict call, thinking included. Without one the client sends
-# Anthropic 8192, which a thinking model can spend before writing a word: that
-# is how verdicts came back cut short, or empty. Not higher, because a cap above
-# the model's own is refused, and some Claude 4 models stop at 32000.
-VERDICT_MAX_TOKENS = 32000
-
-# The providers for which the client imposes a cap of its own when none is
-# given. Everywhere else none is sent: the model's own limit applies, and a
-# number above it could be refused.
-_CAPPED_PROVIDERS = frozenset({"anthropic"})
 
 DEFAULT_DEBUG_FILENAME = "verdict_prompt_debug.txt"
 
@@ -118,7 +109,7 @@ def save_verdict_debug_file(
     )
     try:
         os.makedirs(debug_dir, exist_ok=True)
-        with open(debug_path, "w", encoding="utf-8") as f:
+        with open(debug_path, "w", encoding="utf-8", errors="replace") as f:
             f.write(debug_content)
     except Exception as exc:
         logger.log_warning(f"Failed to write verdict debug file: {exc}")
@@ -385,14 +376,23 @@ def _build_overall_aggregate(
                 name,
                 render_measured(perf.score_mean, f"{perf.score_mean:.2f}"),
                 _format_global_score(perf, with_std=False),
-                f"{perf.time_mean:.2f}s",
-                f"{perf.tokens_mean:.0f}",
-                f"{perf.reasoning_tokens_mean:.0f}",
+                render_measured(perf.time_mean, f"{perf.time_mean:.2f}s"),
+                render_measured(perf.tokens_mean, f"{perf.tokens_mean:.0f}"),
+                render_measured(perf.reasoning_tokens_mean, f"{perf.reasoning_tokens_mean:.0f}"),
                 _format_cost_cell(perf),
             ]
             for name, perf in pooled.items()
         ],
     ))
+    partial = [
+        f"{name} ({covered})" for name, perf in pooled.items()
+        if (covered := partial_coverage(perf.tests_measured, perf.tests))
+    ]
+    if partial:
+        parts.append(
+            "Scored on only some of the tests, so not averaged over the same ones as the "
+            f"others: {', '.join(partial)}.\n"
+        )
 
     if not judge_config.reasoning_enabled:
         return "".join(parts), False
@@ -504,11 +504,11 @@ def _format_role_frontier(panel: Panel, role: str, *, role_in_heading: bool) -> 
     listed = panel.listed_of(role)
     if not listed:
         return heading + "No frontier candidate passes the threshold."
-    pooled = len(panel.groups) > 1
-    headers = ["Candidate", "Task", AXIS_COLUMNS[options.x_axis]] + (["Groups"] if pooled else [])
+    partial = any(p.coverage for p in listed)
+    headers = ["Candidate", "Task", AXIS_COLUMNS[options.x_axis]] + (["Scored on"] if partial else [])
     rows = [
         [p.candidate, f"{p.y:.2f}", format_axis_value(p.x, options.x_axis)]
-        + ([f"{p.n}/{len(panel.groups)}"] if pooled else [])
+        + ([p.coverage or "all tests"] if partial else [])
         for p in listed
     ]
     return heading + _render_table(headers, rows).rstrip("\n")
@@ -560,7 +560,6 @@ def _format_ranking_section(frontiers: FrontierPanels) -> tuple[str, bool]:
             cells.append(NOT_MEASURED if point is None else "yes" if point.on_front else "no")
         rows.append(cells)
 
-    n_groups = len(frontiers.group_stats)
     notes = [
         "Every figure is the mean of the per-group means, so every group weighs the same. "
         "Candidates are ordered by Task; equal scores share a rank. N/A means not measured."
@@ -571,10 +570,10 @@ def _format_ranking_section(frontiers: FrontierPanels) -> tuple[str, bool]:
             f"Frontier: whether the candidate is on the {front} front of "
             f"{AXIS_LABELS[x_axis]} vs mean task score; N/A when it is left out of the frontiers."
         )
-    incomplete = [f"{r.candidate} ({r.n}/{n_groups})" for r in frontiers.ranking if r.n < n_groups]
+    incomplete = [f"{r.candidate} ({r.coverage})" for r in frontiers.ranking if r.coverage]
     if incomplete:
         notes.append(
-            "Scored in only some of the groups, so not averaged over the same ones as the "
+            "Scored on only some of the tests, so not averaged over the same ones as the "
             f"others: {', '.join(incomplete)}."
         )
     return (
@@ -641,9 +640,10 @@ def _build_summary_data(
             parts.append(
                 f"    Task Score: {_format_task_score(perf, with_std=True)} | "
                 f"Global Score: {_format_global_score(perf, with_std=True)} | "
-                f"Time: {perf.time_mean:.2f}s ± {perf.time_std:.2f}s\n"
-                f"    Output Tokens: {perf.tokens_mean:.0f} ± {perf.tokens_std:.0f} | "
-                f"Reasoning Tokens: {perf.reasoning_tokens_mean:.0f} ± {perf.reasoning_tokens_std:.0f}"
+                f"Time: {format_mean_std(perf.time_mean, perf.time_std, '.2f', 's')}\n"
+                f"    Output Tokens: {format_mean_std(perf.tokens_mean, perf.tokens_std, '.0f')} | "
+                "Reasoning Tokens: "
+                f"{format_mean_std(perf.reasoning_tokens_mean, perf.reasoning_tokens_std, '.0f')}"
                 f"{_format_cost_suffix(perf)}\n"
             )
 
@@ -669,20 +669,11 @@ def _build_summary_data(
     return metadata_text, summary_data
 
 
-def _verdict_max_tokens(provider: str) -> int | None:
-    """The output cap to ask for, or None where the client imposes none."""
-    return VERDICT_MAX_TOKENS if provider.lower() in _CAPPED_PROVIDERS else None
-
-
 def _call_verdict_judge(
     vj: VerdictJudgeSettings | FinalVerdictJudgeSettings,
     judge_config: JudgeConfig, sys_prompt: str, prompt: str, label: str,
 ) -> tuple[str, bool]:
     """Make one verdict call and check that it came back whole.
-
-    The client does not expose why a reply stopped. For the capped providers
-    output_tokens + reasoning_tokens is the total that was billed, though, so
-    reaching the cap is the sign that the text was cut.
 
     Args:
         vj: The judge to call, the final verdict's or the other ones'.
@@ -698,7 +689,6 @@ def _call_verdict_judge(
     # A local model stays loaded until something lets it go, and two of them (the
     # test judge and this one, or two verdict judges) may not fit in memory.
     release_previous_candidate(vj.provider, vj.model)
-    max_tokens = _verdict_max_tokens(vj.provider)
     result = get_llm_response(
         provider=vj.provider,
         model_name=vj.model,
@@ -708,21 +698,15 @@ def _call_verdict_judge(
         thinking=vj.thinking,
         disable_safety=vj.disable_safety,
         max_response_timeout_seconds=judge_config.max_response_timeout_seconds,
-        max_tokens=max_tokens,
     )
     text = _strip_code_fence(result.text.strip())
-    truncated = (
-        max_tokens is not None
-        and result.output_tokens + result.reasoning_tokens >= max_tokens
-    )
-    if truncated:
+    if result.truncated:
         logger.log_warning(
-            f"The verdict judge reached its {max_tokens}-token output limit on the {label}: "
-            "the text is probably cut short."
+            f"The verdict judge ran out of output tokens on the {label}: the text is cut short."
         )
     if not text:
         logger.log_error(f"The verdict judge returned no text for the {label}.")
-    return text, truncated
+    return text, result.truncated
 
 
 def payload_hash(vj: VerdictJudgeSettings, sys_prompt: str, prompt: str) -> str:
@@ -975,16 +959,22 @@ def evaluate_best_candidate_fast(
 ) -> str:
     """Determine the winner by average task score without generating a full verdict.
 
+    Reads the ranking the reports print, so the two never name different winners.
+
     Args:
         candidates: Resolved candidate configurations.
         results: Completed test case results.
 
     Returns:
-        String naming the winning candidate and their average score.
+        String naming the winning candidate, or every one tied for first, and
+        the average score.
     """
-    stats = {
-        name: agg.score_mean
-        for name, agg in pool_by_candidate(candidates, results).items()
-    }
-    best_cand = max(stats, key=lambda k: stats[k])
-    return f"Winner (by Average Task Score): {best_cand} with a score of {stats[best_cand]:.2f}/10"
+    winners = [row for row in build_panels(candidates, results).ranking if row.rank == 1]
+    if not winners:
+        return "No winner: no candidate has a measured task score."
+    names = ", ".join(
+        f"{row.candidate} ({row.coverage} scored)" if row.coverage else row.candidate
+        for row in winners
+    )
+    title = "Winner" if len(winners) == 1 else "Tied winners"
+    return f"{title} (by Average Task Score): {names} with a score of {winners[0].task:.2f}/10"

@@ -28,6 +28,7 @@ import os
 
 from prompttestenv.config import get_app_config
 from prompttestenv.models import (
+    OUTCOME_COUNTERS,
     JUDGE_TYPE_ASSERT,
     JUDGE_TYPE_LLM,
     JUDGE_TYPE_SIMILARITY,
@@ -54,7 +55,9 @@ from prompttestenv.reasoning import aggregate_reasoning_stats
 # 1.3: `global_verdict_judge`, and a null `verdict`.
 # 2.0: `worst`, the scores of `best`, and `reasoning_profiles` in place of
 #      `reasoning_profile`.
-JSON_SCHEMA_VERSION = "2.0"
+# 2.1: `timeouts`, `malfunctions`, `unanswered` and `truncated` beside
+#      `refusals`; `tests_measured` and `tests` on ranking rows and panel points.
+JSON_SCHEMA_VERSION = "2.1"
 
 
 def _stat_block(values: list) -> dict:
@@ -83,7 +86,7 @@ def _perf_block(perf: CandidatePerformance) -> dict:
         perf: The record to describe, pooled or for a single test case.
 
     Returns:
-        Dict of stat blocks, the refusal count, and both cost-per-point
+        Dict of stat blocks, the outcome counts, and both cost-per-point
         statistics.
     """
     return {
@@ -92,7 +95,7 @@ def _perf_block(perf: CandidatePerformance) -> dict:
         "tokens": _stat_block(perf.tokens),
         "reasoning_tokens": _stat_block(perf.reasoning_tokens),
         "time": _stat_block(perf.times),
-        "refusals": perf.refusals,
+        **{counter: getattr(perf, counter) for counter in OUTCOME_COUNTERS},
         # Two different statistics that need not agree: "pooled" is the ratio of
         # the means, "mean"/"std" the mean of each repetition's own ratio. The
         # HTML shows both, in two different places, so the JSON carries both.
@@ -154,6 +157,8 @@ def _panel_block(panel: Panel) -> dict:
                 "x": p.x,
                 "y": p.y,
                 "n": p.n,
+                "tests_measured": p.tests_measured,
+                "tests": p.tests,
                 "role": p.role,
                 "on_front": p.on_front,
             }
@@ -204,6 +209,8 @@ def _ranking_block(frontiers: FrontierPanels) -> list[dict]:
             "global_score": row.global_score,
             "time": row.time,
             "n": row.n,
+            "tests_measured": row.tests_measured,
+            "tests": row.tests,
         }
         for row in frontiers.ranking
     ]
@@ -420,7 +427,7 @@ def generate_json_report(
     report_dir = os.path.join(project_dir, "Report")
     os.makedirs(report_dir, exist_ok=True)
     json_file = os.path.join(report_dir, filename)
-    with open(json_file, "w", encoding="utf-8") as f:
+    with open(json_file, "w", encoding="utf-8", errors="replace") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
         f.write("\n")
     return json_file

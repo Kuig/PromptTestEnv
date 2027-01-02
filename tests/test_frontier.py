@@ -57,9 +57,12 @@ class TestParetoFront(unittest.TestCase):
         points = [self._pt("worse", 2, 5), self._pt("better", 2, 8)]
         self.assertEqual(_names(fr.pareto_front(points)), ["better"])
 
-    def test_exact_tie_keeps_one(self):
-        points = [self._pt("a", 2, 8), self._pt("b", 2, 8)]
-        self.assertEqual(len(fr.pareto_front(points)), 1)
+    def test_an_exact_tie_keeps_both(self):
+        """Neither beats the other, so dropping one would call it dominated."""
+        points = [self._pt("a", 2, 8), self._pt("b", 2, 8), self._pt("c", 3, 7)]
+        for front in (fr.FRONT_UPPER, fr.FRONT_LOWER):
+            with self.subTest(front=front):
+                self.assertEqual(_names(fr.pareto_front(points, front))[:2], ["a", "b"])
 
     def test_empty(self):
         self.assertEqual(fr.pareto_front([]), [])
@@ -328,6 +331,30 @@ class TestRanking(unittest.TestCase):
         self.assertEqual([(r.rank, r.candidate) for r in ranking],
                          [(1, "A"), (1, "B"), (3, "Low"), (-1, "None")])
         self.assertEqual((ranking[-1].task, ranking[-1].n), (-1.0, 0))
+
+    def test_partial_coverage_is_flagged_and_changes_no_mean(self):
+        """B never got a score on the hard test, so its 9 is not A's 9."""
+        rows = [
+            _row("easy", "G1", {"A": _perf([9]), "B": _perf([9])}),
+            _row("hard", "G1", {"A": _perf([1]), "B": _perf([-1, -1])}),
+        ]
+        panels = self._panels(rows, [_cand("A"), _cand("B")])
+        ranking = {r.candidate: r for r in panels.ranking}
+        self.assertEqual((ranking["A"].task, ranking["A"].coverage), (5, ""))
+        self.assertEqual((ranking["B"].task, ranking["B"].coverage), (9, "1/2 tests"))
+        self.assertEqual({p.candidate: p.coverage for p in panels.overall.points},
+                         {"A": "", "B": "1/2 tests"})
+
+    def test_a_group_named_twice_in_a_cluster_counts_once(self):
+        rows = [_row("t1", "G1", {"A": _perf([10])}), _row("t2", "G2", {"A": _perf([4])})]
+        errors, warnings = fr.check_group_clusters(
+            {"clusters": [{"name": "C", "groups": ["G1", "G1", "G2"]}]})
+        self.assertEqual(errors, [])
+        self.assertTrue(any("G1" in w for w in warnings), warnings)
+        config = fr.GroupClusters.from_dict(
+            {"clusters": [{"name": "C", "groups": ["G1", "G1", "G2"]}]})
+        panel = fr.build_panels([_cand("A")], rows, config).clusters[0]
+        self.assertEqual(panel.points[0].y, 7)
 
     def test_excluded_candidates_are_ranked_but_not_plotted(self):
         rows = [_row("t", "G", {"A": _perf([8]), "B": _perf([9], times=[2.0])})]

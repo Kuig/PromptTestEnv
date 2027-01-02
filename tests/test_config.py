@@ -206,11 +206,28 @@ class TestAppConfig(LoggerResetTestCase):
             loaded = config.AppConfig.load(path)
         self.assertEqual(loaded.reasoning_schema.dimension_names, list(REASONING_DIMENSIONS))
 
-    def test_missing_sections_fall_back_to_field_defaults(self):
+    def test_missing_keys_come_from_the_packaged_copy(self):
         loaded = config.AppConfig.load(self._write(self.tmp, {}))
         self.assertEqual(loaded.reasoning_defaults.dimension_mode, "split")
         self.assertEqual(loaded.unit_splitting.min_unit_chars, 15)
-        self.assertEqual(loaded.reasoning_schema.dimensions, [])
+        self.assertEqual(loaded.reasoning_schema.dimension_names, list(REASONING_DIMENSIONS))
+
+    def test_a_partial_section_keeps_the_packaged_rest(self):
+        """A prompt or a metadata text the user did not write is not an empty one."""
+        loaded = config.AppConfig.load(self._write(
+            self.tmp, {"reasoning_schema": {"coverage_threshold": 3}}))
+        packaged = config.AppConfig.load(str(Path(self.tmp) / "missing.json"))
+        self.assertEqual(loaded.reasoning_schema.coverage_threshold, 3)
+        self.assertEqual(loaded.reasoning_schema.dimension_template,
+                         packaged.reasoning_schema.dimension_template)
+        self.assertEqual(loaded.verdict_metadata, packaged.verdict_metadata)
+
+    def test_another_tools_config_is_skipped_with_a_warning(self):
+        foreign = self._write(self.tmp, {"theme": "dark"})
+        with patch("prompttestenv.logger.log_warning") as warn:
+            loaded = config.AppConfig.load(foreign)
+        self.assertIn("not a PromptTestEnv configuration", warn.call_args.args[0])
+        self.assertEqual(loaded.reasoning_schema.dimension_names, list(REASONING_DIMENSIONS))
 
     def test_warmup_is_read_from_the_file(self):
         path = self._write(self.tmp, {"warmup": {"enabled": False}})
@@ -224,15 +241,15 @@ class TestAppConfig(LoggerResetTestCase):
         self.assertTrue(config.AppConfig.load().warmup.enabled)
 
     def test_logging_level_is_read_from_the_file(self):
-        path = self._write(self.tmp, {"logging": {"level": "silent"}})
-        self.assertEqual(config.AppConfig.load(path).logging.level, "silent")
+        path = self._write(self.tmp, {"logging": {"level": "debug"}})
+        self.assertEqual(config.AppConfig.load(path).logging.level, "debug")
 
-    def test_logging_defaults_to_warning_when_the_section_is_absent(self):
+    def test_logging_defaults_to_silent_when_the_section_is_absent(self):
         """A config.json predating this section must not turn UAC logging on."""
-        self.assertEqual(config.AppConfig.load(self._write(self.tmp, {})).logging.level, "warning")
+        self.assertEqual(config.AppConfig.load(self._write(self.tmp, {})).logging.level, "silent")
 
-    def test_shipped_config_sets_warning_logging(self):
-        self.assertEqual(config.AppConfig.load().logging.level, "warning")
+    def test_shipped_config_silences_the_client(self):
+        self.assertEqual(config.AppConfig.load().logging.level, "silent")
 
     def test_unknown_keys_are_ignored(self):
         path = self._write(self.tmp, {"unit_splitting": {"min_unit_chars": 9, "future_knob": 1}})

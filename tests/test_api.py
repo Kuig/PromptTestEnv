@@ -9,6 +9,7 @@ from prompttestenv.api import (
     LOCAL_KEEP_ALIVE,
     PROVIDER_TIMEOUT_BUFFER_SECONDS,
     call_with_timeout,
+    CAPPED_MAX_TOKENS,
     configure_ai_logging,
     cosine_similarity,
     get_llm_response,
@@ -154,14 +155,25 @@ class TestGetLlmResponse(unittest.TestCase):
         mock_call_ai.return_value = self._fake_response()
         get_llm_response("google", "gemini", None, "prompt")
         self.assertNotIn("timeout", mock_call_ai.call_args.kwargs)
-        # Same rule for the output cap: a measured call must not carry one.
-        self.assertNotIn("max_tokens", mock_call_ai.call_args.kwargs)
 
     @patch("prompttestenv.api.call_ai", autospec=True)
-    def test_max_tokens_is_forwarded_when_given(self, mock_call_ai):
+    def test_only_anthropic_is_sent_an_output_cap(self, mock_call_ai):
+        """The client sends it 8192 otherwise; elsewhere the model's own limit applies."""
         mock_call_ai.return_value = self._fake_response()
-        get_llm_response("anthropic", "m", None, "p", max_tokens=32000)
-        self.assertEqual(mock_call_ai.call_args.kwargs["max_tokens"], 32000)
+        get_llm_response("Anthropic", "m", None, "p")
+        self.assertEqual(mock_call_ai.call_args.kwargs["max_tokens"], CAPPED_MAX_TOKENS)
+        for provider in ("google", "openai", "ollama"):
+            get_llm_response(provider, "m", None, "p")
+            self.assertNotIn("max_tokens", mock_call_ai.call_args.kwargs)
+
+    @patch("prompttestenv.api.call_ai", autospec=True)
+    def test_the_finish_reason_is_carried_and_read(self, mock_call_ai):
+        for reason, truncated in (("length", True), ("stop", False), (None, False)):
+            response = self._fake_response()
+            response.finish_reason = reason
+            mock_call_ai.return_value = response
+            result = get_llm_response("google", "m", None, "p")
+            self.assertEqual((result.finish_reason, result.truncated), (reason, truncated))
 
     @patch("prompttestenv.api.call_ai", autospec=True)
     def test_the_provider_deadline_matches_the_one_we_enforce(self, mock_call_ai):
@@ -225,12 +237,12 @@ class TestConfigureAiLogging(unittest.TestCase):
     @patch("prompttestenv.logger.log_warning")
     @patch("prompttestenv.api.set_verbosity", autospec=True)
     @patch("prompttestenv.api.get_app_config")
-    def test_unknown_level_falls_back_to_warning(self, mock_get_cfg, mock_set_verbosity, mock_warn):
+    def test_unknown_level_falls_back_to_the_default(self, mock_get_cfg, mock_set_verbosity, mock_warn):
         mock_get_cfg.return_value = self._cfg("chatty")
         mock_set_verbosity.side_effect = [ValueError("bad level"), None]
         configure_ai_logging()
         self.assertEqual(
-            [c.args[0] for c in mock_set_verbosity.call_args_list], ["chatty", "warning"]
+            [c.args[0] for c in mock_set_verbosity.call_args_list], ["chatty", "silent"]
         )
         mock_warn.assert_called_once()
 

@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from prompttestenv.progress import GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, GEN_UNSUPPORTED_TEXT
 from prompttestenv.models import (
+    OUTCOME_COUNTERS,
     CandidatePerformance,
     Candidate,
     GenerationOutcome,
@@ -581,6 +583,20 @@ class TestApplyGenEvent(unittest.TestCase):
         apply_gen_event(perf, {"tokens": 2, "elapsed": 0.2})
         self.assertEqual(perf.tokens, [1, 2])
         self.assertEqual(perf.times, [0.1, 0.2])
+
+    def test_counts_each_way_of_not_answering_once(self):
+        perf = CandidatePerformance()
+        for event in (
+            {"output": GEN_TIMEOUT_TEXT}, {"output": GEN_UNSUPPORTED_TEXT},
+            {"output": GEN_ERROR_TEXT, "error": "429"}, {"output": "fine"}, {"output": ""},
+            {"output": "half an ans", "finish_reason": "length"},
+            {"output": "", "finish_reason": "length"}, {"output": "x", "finish_reason": "stop"},
+            {"output": GEN_ERROR_TEXT, "error": "Token repeat limit reached"},
+            {"output": "", "refused": True, "error": "declined"},
+        ):
+            apply_gen_event(perf, event)
+        self.assertEqual({c: getattr(perf, c) for c in OUTCOME_COUNTERS},
+                         {"refusals": 1, "timeouts": 1, "malfunctions": 1, "unanswered": 2, "truncated": 2})
 
     def test_counts_only_refused_events(self):
         perf = CandidatePerformance()

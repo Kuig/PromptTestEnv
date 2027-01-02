@@ -107,13 +107,16 @@ def _tick_label(value: float, x_axis: str) -> str:
 
 
 def _log_ticks(lo: float, hi: float) -> list[float]:
-    """1-3-10 ticks inside [lo, hi], thinned to powers of ten when crowded."""
-    ticks = []
-    for exponent in range(math.floor(math.log10(lo)) - 1, math.ceil(math.log10(hi)) + 1):
-        for mantissa in (1, 3):
-            value = mantissa * 10 ** exponent
-            if lo <= value <= hi:
-                ticks.append(value)
+    """1-3-10 ticks inside [lo, hi], thinned when crowded and denser when few."""
+    for mantissas in ((1, 3), (1, 1.5, 2, 3, 4, 5, 6, 8)):
+        ticks = [
+            value
+            for exponent in range(math.floor(math.log10(lo)) - 1, math.ceil(math.log10(hi)) + 1)
+            for mantissa in mantissas
+            if lo <= (value := mantissa * 10 ** exponent) <= hi
+        ]
+        if len(ticks) > 1:
+            break
     if len(ticks) > 7:
         ticks = [t for t in ticks if math.isclose(math.log10(t) % 1, 0, abs_tol=1e-9)]
     return ticks
@@ -151,14 +154,23 @@ class _Scale:
         return self.bottom - (value - self.y_lo) / (self.y_hi - self.y_lo) * (self.bottom - self.top)
 
 
-def _y_ticks(lo: float, hi: float) -> list[int]:
-    step = 2 if hi - lo > 6 else 1
-    first = math.ceil(lo)
-    return [v for v in range(first, math.floor(hi) + 1) if (v - first) % step == 0]
+def _y_ticks(lo: float, hi: float) -> list[float]:
+    """Whole scores, or quarters and halves when the scores are too close for two."""
+    for step in (2, 1, 0.5, 0.25):
+        if step == 2 and hi - lo <= 6:
+            continue
+        first = math.ceil(lo / step) if step < 1 else math.ceil(lo)
+        ticks = (
+            [n * step for n in range(first, math.floor(hi / step) + 1)] if step < 1
+            else list(range(first, math.floor(hi) + 1, step))
+        )
+        if len(ticks) > 1:
+            break
+    return ticks
 
 
-def _label_text(point: PanelPoint, n_groups: int) -> str:
-    return point.candidate if point.n == n_groups else f"{point.candidate} ({point.n}/{n_groups})"
+def _label_text(point: PanelPoint) -> str:
+    return f"{point.candidate} ({point.coverage})" if point.coverage else point.candidate
 
 
 def _place_labels(items, scale: _Scale) -> list[tuple[float, float, str]]:
@@ -299,7 +311,7 @@ def render_panel_svg(panel: Panel) -> str:
         out.append(f'<line x1="{_MARGIN_LEFT}" y1="{y:.1f}" x2="{scale.right}" y2="{y:.1f}" stroke="{GRID}"/>')
         out.append(
             f'<text x="{_MARGIN_LEFT - 6}" y="{y + 3:.1f}" text-anchor="end" font-size="9" '
-            f'fill="{INK_2}">{tick}</text>'
+            f'fill="{INK_2}">{tick:g}</text>'
         )
     out.append(
         f'<text x="{(scale.left + scale.right) / 2:.1f}" y="{HEIGHT - 8}" text-anchor="middle" '
@@ -315,7 +327,6 @@ def render_panel_svg(panel: Panel) -> str:
         role_prefix = f"{id_prefix}r{panel.roles.index(role)}"
         out.extend(_frontier_line(panel.frontier_of(role), scale, role_prefix))
 
-    n_groups = len(panel.groups)
     multi_role = len(panel.roles) > 1
     # Dominated first, the frontiers on top.
     ordered = (
@@ -327,13 +338,13 @@ def render_panel_svg(panel: Panel) -> str:
         title = html.escape(
             f"{point.candidate}{role_note}: "
             f"score {point.y:.2f}, {format_axis_value(point.x, x_axis)}, "
-            f"groups {point.n}/{n_groups}"
+            f"{point.tests_measured}/{point.tests} tests"
         )
         fill = score_color(point.y) if point.on_front else MUTED
         shape = _marker(shape_of(panel, point.role), px, py, 6 if point.on_front else 5, fill)
         out.append(f"<g>{shape}<title>{title}</title></g>")
 
-    items = [(_label_text(p, n_groups), scale.x(p.x), scale.y(p.y), p.on_front) for p in ordered]
+    items = [(_label_text(p), scale.x(p.x), scale.y(p.y), p.on_front) for p in ordered]
     for point, (text, *_), (tx, ty, anchor) in zip(ordered, items, _place_labels(items, scale)):
         style = ' font-weight="bold"' if point.on_front else ""
         color = INK if point.on_front else INK_2
@@ -380,13 +391,13 @@ def _table(panel: Panel, role: str, titled: bool) -> str:
     rows = "".join(
         f"<tr><td>{html.escape(p.candidate)}</td><td>{p.y:.2f}</td>"
         f"<td>{format_axis_value(p.x, panel.options.x_axis)}</td>"
-        f"<td>{p.n}/{len(panel.groups)}</td></tr>"
+        f"<td>{p.tests_measured}/{p.tests}</td></tr>"
         for p in listed
     )
     return title + (
         '<table class="frontier-table"><thead><tr><th>Frontier candidate</th>'
         f"<th>Task score</th><th>{html.escape(AXIS_LABELS[panel.options.x_axis])}</th>"
-        f"<th>Groups</th></tr></thead><tbody>{rows}</tbody></table>"
+        f"<th>Tests</th></tr></thead><tbody>{rows}</tbody></table>"
     )
 
 

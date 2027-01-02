@@ -40,6 +40,15 @@ class TestAppendEvent(unittest.TestCase):
         self.assertEqual(json.loads(lines[0])["type"], "gen")
         self.assertEqual(json.loads(lines[1])["type"], "eval")
 
+    def test_a_line_torn_by_a_killed_run_does_not_swallow_the_next_event(self):
+        progress_file = Path(self.project_dir) / "progress.jsonl"
+        progress_file.write_bytes(b'{"type": "meta"}\n{"type": "gen", "cand_')
+        start_log(self.project_dir)
+        append_event(self.project_dir, {"type": "eval", "cand_id": "A"})
+        lines = progress_file.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(json.loads(lines[2])["cand_id"], "A")
+
 
 def _gen(output):
     return {"type": "gen", "cand_id": "A", "test_id": "t1", "rep": 0, "output": output}

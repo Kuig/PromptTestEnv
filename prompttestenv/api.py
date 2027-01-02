@@ -38,21 +38,15 @@ from prompttestenv.models import LlmResult
 # It used to be 5, then 2, to guarantee that OUR deadline expired first: if the
 # provider's fired first, call_ai raised, and generation.py had no except around
 # get_llm_response, so a plain timeout surfaced as a traceback instead of a
-# placeholder. generation.py now catches that and writes GEN_ERROR_TEXT, so
-# losing the race costs nothing and the buffer has no job left.
+# placeholder. generation.py now catches that, and records as a timeout whatever
+# is raised once the deadline has passed, so losing the race costs nothing and
+# the buffer has no job left.
 #
 # What the buffer cost is why it is gone: until the provider timeout closes the
 # socket, the abandoned call is still running, and on Ollama the next request is
 # issued the moment we log the timeout. For the length of the buffer two
 # requests were live against the same model, and with OLLAMA_NUM_PARALLEL=1 the
 # second one queued, putting that wait inside the next measured elapsed.
-#
-# What remains is a boundary case, and it is diagnostic only: right at the
-# deadline the two timers are simultaneous, so a genuine timeout can be recorded
-# as GEN_ERROR_TEXT if the provider's exception lands first. Both are
-# placeholders and both are retryable. In practice ours still expires first,
-# because the provider's timer starts later, at the socket operation, downstream
-# of building the payload.
 PROVIDER_TIMEOUT_BUFFER_SECONDS = 0
 
 # Ollama's keep_alive is the idle timer that starts when a request FINISHES,
@@ -63,9 +57,21 @@ PROVIDER_TIMEOUT_BUFFER_SECONDS = 0
 # at the candidate boundary (and by UnifiedAiClient's cleanup() at exit).
 LOCAL_KEEP_ALIVE = -1
 
+# The providers for which the client imposes an output cap of its own when none is
+# given. Everywhere else none is sent: the model's own limit applies, and a
+# number above it could be refused.
+_CAPPED_PROVIDERS = frozenset({"anthropic"})
+
+# What those are sent instead, thinking included. The client's 8192 can be spent
+# by a thinking model before it writes a word: that is how verdicts came back cut
+# short, or empty, and a candidate would be scored on the cut. Not higher,
+# because a cap above the model's own is refused, and some Claude 4 models stop
+# at 32000.
+CAPPED_MAX_TOKENS = 32000
+
 # Level handed to unified_ai_client.set_verbosity when config.json's
 # logging.level is missing or unrecognised.
-DEFAULT_AI_LOG_LEVEL = "warning"
+DEFAULT_AI_LOG_LEVEL = "silent"
 
 # The local model a candidate is known to have loaded, as (provider, model).
 # Whoever loads one records it here; release_previous_candidate drops it at the
@@ -204,7 +210,6 @@ def get_llm_response(
     disable_safety: bool = False,
     max_response_timeout_seconds: float | None = None,
     max_retries: int = 5,
-    max_tokens: int | None = None,
 ) -> LlmResult:
     """Route an LLM generation request to the appropriate provider via UnifiedAiClient.
 
@@ -239,10 +244,6 @@ def get_llm_response(
             giving up. Defaults to 5 for judge/verdict/reasoning calls;
             candidate generation passes 0 so a failure surfaces immediately
             instead of being retried on the measured clock.
-        max_tokens: Output cap, thinking included where the provider bills the
-            two together. None sends none and leaves the client's own default
-            in place, which is what every measured call must keep doing: only
-            the verdict judge sets it (see verdict.VERDICT_MAX_TOKENS).
 
     Returns:
         An LlmResult. Its reasoning_text is the thinking transcript when the
@@ -284,8 +285,8 @@ def get_llm_response(
     )
     if max_response_timeout_seconds is not None:
         call_kwargs["timeout"] = _buffered_provider_timeout(max_response_timeout_seconds)
-    if max_tokens is not None:
-        call_kwargs["max_tokens"] = max_tokens
+    if normalized_provider in _CAPPED_PROVIDERS:
+        call_kwargs["max_tokens"] = CAPPED_MAX_TOKENS
 
     response = call_ai(**call_kwargs)
     return LlmResult(
@@ -297,6 +298,7 @@ def get_llm_response(
         # so a defensive read would quietly turn a rename in the client into
         # "raw" on every trace instead of failing where we could see it.
         reasoning_is_summary=bool(response.reasoning_is_summary),
+        finish_reason=response.finish_reason,
     )
 
 
@@ -521,9 +523,9 @@ def call_with_timeout(
     timeout closes the socket at the same moment we stop waiting, and an
     abandoned generation cannot overlap the next measured call. The judge path
     is the one that can, since one deadline covers two calls with a retry each.
-    Note the limit on Google: UnifiedAiClient wraps its SDK call in a pool of
-    its own whose threads are not daemons, so there the process exit is bounded
-    by the SDK, not by us.
+    On Google the client enforces its timeout in a pool of its own, whose
+    threads are joined at exit, and hands the SDK the same timeout, never below
+    10 seconds: with a shorter deadline the exit can wait for that long.
 
     Relying on UnifiedAiClient's own timeout instead was considered and does not
     work: it is per attempt, not total ((max_retries + 1) x timeout plus

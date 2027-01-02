@@ -224,7 +224,7 @@ class TestSchemaDescribesTheRealPayload(unittest.TestCase):
 
     def test_declared_schema_version_matches_the_exporter(self):
         payload = build_payload(self.project_dir, grouped=False, filename="version.json")
-        self.assertEqual(payload["schema_version"], "2.0")
+        self.assertEqual(payload["schema_version"], "2.1")
 
     def test_the_guard_actually_catches_an_undeclared_key(self):
         """Without this, a walker that silently passes everything looks like a green guard."""

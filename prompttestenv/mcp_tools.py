@@ -3,14 +3,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server import MCPServer
 
 
-def register_tools(mcp: "FastMCP") -> None:
-    """Register all PromptTestEnv MCP tools with the given FastMCP instance.
+def register_tools(mcp: "MCPServer") -> None:
+    """Register all PromptTestEnv MCP tools with the given server.
 
     Args:
-        mcp: A FastMCP server instance.
+        mcp: The MCP server instance.
     """
 
     @mcp.tool()
@@ -164,6 +164,7 @@ def register_tools(mcp: "FastMCP") -> None:
         retry_errors: bool = False,
         on_change: str = "stop",
         verdict: bool | None = None,
+        retry_scores: bool = False,
     ) -> str:
         """Run a prompt testing benchmark project.
 
@@ -209,6 +210,9 @@ def register_tools(mcp: "FastMCP") -> None:
                 and tables but no verdict, and calls no verdict judge ('md' is
                 the verdict alone, so it refuses). A later call with True buys
                 only the verdict. Unset follows the project's `write_verdict`.
+            retry_scores: If True, judges again only the responses whose judge
+                failed. Cheaper than retry_errors, which also generates again
+                every response that timed out or failed.
 
         Returns:
             A status string, never the raw report content or a bare path: a
@@ -218,7 +222,8 @@ def register_tools(mcp: "FastMCP") -> None:
         try:
             from prompttestenv.runner import run_project
             return run_project(
-                project_dir, output_mode, force_restart, retry_errors, on_change, verdict
+                project_dir, output_mode, force_restart, retry_errors, on_change, verdict,
+                retry_scores,
             )
         except Exception as exc:
             return f"Error: {exc}"

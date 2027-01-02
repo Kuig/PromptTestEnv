@@ -37,7 +37,7 @@ from prompttestenv.models import (
     ReasoningUnit,
     calculate_stats,
 )
-from prompttestenv.test_judge import embed_with_similarity_judge
+from prompttestenv.test_judge import embed_with_similarity_judge, parse_judge_score
 
 _FENCE_RE = re.compile(r"^\s*```")
 _HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s|\*\*[^*].*\*\*\s*$)")
@@ -389,13 +389,14 @@ def _parse_scores(
     window: tuple[int, int],
     scale: int,
     dimension: str | None,
-) -> dict[int, float]:
+) -> dict[int, float] | None:
     """Extract per-unit intensities from a judge answer.
 
     Ids outside the scored window are dropped (the context lines), ids the judge
     omitted default to 0, and out-of-range values are clamped: a judge that
-    skips a sentence is saying "not this dimension", which is a real 0, whereas
-    a failed call is handled one level up and yields -1 instead.
+    skips a sentence is saying "not this dimension", which is a real 0. One that
+    scores none at all has not answered, since the prompt asks for every
+    sentence: that is a failed reading, never a coverage of 0.
 
     Args:
         payload: Parsed judge JSON.
@@ -404,11 +405,12 @@ def _parse_scores(
         dimension: Dimension name for joint mode, or None for split mode.
 
     Returns:
-        Mapping of unit index to intensity.
+        Mapping of unit index to intensity, or None when the answer holds no
+        usable score.
     """
     raw = payload.get("scores")
     if not isinstance(raw, dict):
-        return {}
+        return None
     first, last = window
     scores: dict[int, float] = {}
     for key, value in raw.items():
@@ -419,13 +421,16 @@ def _parse_scores(
         if not first <= idx < last:
             continue
         if dimension is not None:
-            if not isinstance(value, dict):
+            if not isinstance(value, dict) or dimension not in value:
                 continue
-            value = value.get(dimension, 0)
+            value = value[dimension]
         try:
             scores[idx] = max(0.0, min(float(scale), float(value)))
         except (TypeError, ValueError):
             continue
+    if not scores:
+        logger.log_error("Reasoning judge scored no sentence; recorded as not measured.")
+        return None
     return scores
 
 
@@ -567,10 +572,10 @@ def _extract_metrics(
         logger.log_warning("Reasoning metrics unavailable; recorded as not measured.")
         return
 
-    def unit_ids(key: str) -> list[int]:
-        raw = payload.get(key) or []
+    def unit_ids(key: str) -> list[int] | None:
+        raw = payload.get(key)
         if not isinstance(raw, list):
-            return []
+            return None
         seen = []
         for value in raw:
             try:
@@ -581,15 +586,16 @@ def _extract_metrics(
                 seen.append(idx)
         return seen
 
-    stats.alt_path_units = unit_ids("alt_path_units")
-    stats.autocorrect_units = unit_ids("autocorrect_units")
-    stats.alignment_evidence = unit_ids("alignment_evidence")
-    stats.alt_path = len(stats.alt_path_units)
-    stats.autocorrect = len(stats.autocorrect_units)
-    try:
-        stats.alignment_score = max(1, min(10, int(payload.get("alignment_score", 5))))
-    except (TypeError, ValueError):
-        stats.alignment_score = -1
+    # Each figure stands on its own: one the judge left out is not measured,
+    # while an empty list is a count of 0.
+    alternatives, corrections = unit_ids("alt_path_units"), unit_ids("autocorrect_units")
+    stats.alt_path_units = alternatives or []
+    stats.autocorrect_units = corrections or []
+    stats.alignment_evidence = unit_ids("alignment_evidence") or []
+    stats.alt_path = -1 if alternatives is None else len(alternatives)
+    stats.autocorrect = -1 if corrections is None else len(corrections)
+    alignment = parse_judge_score(payload.get("alignment_score"))
+    stats.alignment_score = -1 if alignment is None else alignment
 
 
 # ---------------------------------------------------------------------------

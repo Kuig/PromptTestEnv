@@ -8,7 +8,7 @@ import prompttestenv.logger as logger
 from prompttestenv.analysis import attach_best_and_worst, attach_reasoning, keys_to_analyze, run_analysis_phase
 from prompttestenv.api import teardown
 from prompttestenv.catalog import offline_findings
-from prompttestenv.evaluator import run_evaluation_phase
+from prompttestenv.evaluator import global_score_of_failure, run_evaluation_phase
 from prompttestenv.fingerprints import (
     ON_CHANGE_KEEP, ON_CHANGE_MODES, ON_CHANGE_REDO, ON_CHANGE_STOP, ChangeSet, compare,
     configured_keys, verdict_inputs,
@@ -18,12 +18,41 @@ from prompttestenv.verdict import generate_verdict, evaluate_best_candidate_fast
 from prompttestenv.generation import run_generation_phase
 from prompttestenv.reporting import generate_html_report
 from prompttestenv.json_report import generate_json_report
-from prompttestenv.models import TestCaseResult, CandidatePerformance, Candidate, TestCase, JudgeConfig, GlobalCriteria, OUTPUT_MODES, apply_eval_event, apply_gen_event, is_incomplete_verdict, parse_grouped_verdict
+from prompttestenv.models import TestCaseResult, CandidatePerformance, Candidate, TestCase, JudgeConfig, GlobalCriteria, OUTPUT_MODES, apply_eval_event, apply_gen_event, is_incomplete_verdict, parse_grouped_verdict, pool_by_candidate
 from prompttestenv.progress import (
-    ProgressLogError, ProgressState, append_event, failed_eval_keys, failed_gen_keys, start_log,
-    warn_on_client_change,
+    ProgressLogError, ProgressState, append_event, close_torn_line, failed_eval_keys,
+    failed_gen_keys, misjudged_keys, start_log, warn_on_client_change,
 )
 import prompttestenv.projectio as pio
+
+_ERROR_PREFIXES = ("Error:", "ERROR:")
+_INCOMPLETE_PREFIXES = (
+    "No progress found",
+    "No generated responses found",
+    "Partial progress:",
+)
+
+
+def status_of(result: str) -> str:
+    """Classify what one of this module's entry points returned.
+
+    They never raise: they return a descriptive string, and this is the one
+    reading of it, for the GUI's banner and the CLI's exit code. Error strings
+    start with ``Error:`` / ``ERROR:``; no-op or partial outcomes start with one
+    of ``_INCOMPLETE_PREFIXES``; anything else is a real success (report path,
+    winner summary, ...).
+
+    Args:
+        result: The string a runner entry point returned.
+
+    Returns:
+        One of ``"error"``, ``"warning"``, ``"success"``.
+    """
+    if result.startswith(_ERROR_PREFIXES):
+        return "error"
+    if result.startswith(_INCOMPLETE_PREFIXES):
+        return "warning"
+    return "success"
 
 
 def _initialize_test_results(test_cases: list[TestCase], project_dir: str) -> list[TestCaseResult]:
@@ -85,6 +114,21 @@ def _missing_attachments(
         for path in test.attachments()
         if not os.path.isfile(os.path.join(project_dir, path))
     ]
+
+
+def _report_unanswered(candidates: list[Candidate], results: list[TestCaseResult]) -> None:
+    """Say which candidates left repetitions without an answer, and how they count."""
+    for name, perf in pool_by_candidate(candidates, results).items():
+        parts = [
+            f"{count} {text}" for count, text in (
+                (perf.timeouts, "timed out (scored 1)"),
+                (perf.malfunctions, "broken by the model (scored 1)"),
+                (perf.unanswered, "without an answer for a cause not its own (not scored)"),
+                (perf.truncated, "cut off by the token limit (judged as they are)"),
+            ) if count
+        ]
+        if parts:
+            logger.log_warning(f"{name}: of {len(perf.tokens)} responses, {', '.join(parts)}.")
 
 
 def _build_frontiers(
@@ -200,7 +244,7 @@ def _generate_output(
         report_dir = os.path.join(project_dir, "Report")
         os.makedirs(report_dir, exist_ok=True)
         md_file = os.path.join(report_dir, f"{base_filename}.md")
-        with open(md_file, "w", encoding="utf-8") as f:
+        with open(md_file, "w", encoding="utf-8", errors="replace") as f:
             f.write(verdict_for_md)
         logger.log_save(f"Markdown report: {md_file}")
         return f"Markdown generated: {md_file}"
@@ -347,6 +391,7 @@ def run_project(
     retry_errors: bool = False,
     on_change: str = ON_CHANGE_STOP,
     verdict: bool | None = None,
+    retry_scores: bool = False,
 ) -> str:
     """Execute the benchmark on an existing project directory.
 
@@ -365,6 +410,9 @@ def run_project(
             a normal resume. Everything else in the log is left alone, so a
             deliberate -1 from an assert lambda and the permanent 'N/A' of
             global mode 'none' are never retried.
+        retry_scores: The half of retry_errors that generates nothing: judge
+            again the responses whose judge failed, and leave the responses
+            that timed out or failed as they are.
         on_change: What to do when a stored response or score was produced
             from settings that have changed since. 'stop' runs nothing and
             returns the list of what changed; 'redo' redoes exactly those
@@ -486,9 +534,9 @@ def run_project(
     redo_gen = frozenset(failed_gen_keys(progress_state.gen_events)) if retry_errors else frozenset()
     redo_eval = (
         frozenset(failed_eval_keys(progress_state.eval_events)) | redo_gen
-        if retry_errors else frozenset()
+        if retry_errors or retry_scores else frozenset()
     )
-    if retry_errors:
+    if retry_errors or retry_scores:
         if redo_gen or redo_eval:
             logger.log_info(
                 f"Retrying {len(redo_gen)} failed generation(s) and "
@@ -514,6 +562,18 @@ def run_project(
             "was regenerated afterwards. Judging them again."
         )
     redo_eval |= progress_state.stale_eval_keys
+
+    # On every run too, and for free: no judge is asked about a placeholder.
+    misjudged = misjudged_keys(
+        progress_state.gen_events, progress_state.eval_events,
+        global_score_of_failure(judge_config),
+    ) - redo_eval
+    if misjudged:
+        logger.log_warning(
+            f"{len(misjudged)} stored score(s) come from judging a response that was never "
+            "obtained. Correcting them, without calling any judge."
+        )
+    redo_eval |= misjudged
 
     try:
         pending_evals = run_generation_phase(
@@ -553,6 +613,8 @@ def run_project(
 
     finally:
         teardown()
+
+    _report_unanswered(candidates, results)
 
     # stale_verdict is the durable half and would suffice on its own, since the
     # reload above already sees whatever the phases appended after the stored
@@ -639,6 +701,7 @@ def analyze_project(project_dir: str, force_reanalyze: bool = False) -> str:
     warn_on_client_change(progress_state.client_version)
 
     results = _initialize_test_results(test_cases, project_dir)
+    close_torn_line(project_dir)
     try:
         analyzed = run_analysis_phase(
             results, judge_config, project_dir, progress_state, force_reanalyze,
@@ -763,6 +826,16 @@ def render_from_progress(
             f"{len(progress_state.stale_eval_keys)} evaluation(s) in this log score a "
             "response that was regenerated afterwards. Run the project again to rejudge them."
         )
+    misjudged = misjudged_keys(
+        progress_state.gen_events, progress_state.eval_events,
+        global_score_of_failure(judge_config),
+    )
+    if misjudged:
+        logger.log_warning(
+            f"{len(misjudged)} score(s) in this log come from judging a response that was never "
+            "obtained. Run the project again to correct them, which calls no judge."
+        )
+    _report_unanswered(candidates, results)
     if progress_state.stale_reasoning_keys:
         # Pointed at `analyze`, not `run`, unlike the two above: analyze may
         # repair, since it already buys reasoning-judge calls. The stale ones

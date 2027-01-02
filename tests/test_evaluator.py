@@ -9,7 +9,8 @@ from prompttestenv.models import (
     CandidatePerformance, GenerationOutcome, GlobalCriteria, JudgeConfig, TestCaseResult,
 )
 from prompttestenv.progress import (
-    GEN_UNSUPPORTED_TEXT, UNSUPPORTED_EVAL_TEXT, ProgressState, is_failed_eval,
+    GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, GEN_UNSUPPORTED_TEXT, UNSUPPORTED_EVAL_TEXT, ProgressState,
+    generation_fault, is_failed_eval, misjudged_keys,
 )
 
 
@@ -295,13 +296,14 @@ class TestJudgePreloadIsConditional(unittest.TestCase):
         self._run(pending, jc, progress, frozenset({("A", "t1", 0)})).assert_called_once()
 
 
-class TestSkippedTestIsNotJudged(unittest.TestCase):
-    """A test whose attachment the candidate cannot take is never sent to a judge."""
+class TestUnansweredIsNotJudged(unittest.TestCase):
+    """An answer that was never obtained is scored by who is at fault, by no judge."""
 
-    def _run(self, jc=None):
-        jc = jc or _judge_config()
-        jc.global_criteria = GlobalCriteria(mode="llm-judge")
-        task, perf = _pending_eval(output=GEN_UNSUPPORTED_TEXT)
+    def _run(self, output=GEN_UNSUPPORTED_TEXT, error=None, global_criteria=None):
+        jc = _judge_config()
+        jc.global_criteria = global_criteria or GlobalCriteria(mode="llm-judge")
+        task, perf = _pending_eval(output=output)
+        task.fault = generation_fault({"output": output, "error": error})
         with patch("prompttestenv.evaluator.evaluate_with_judge") as mock_eval, \
              patch("prompttestenv.evaluator.preload_model_for_run") as mock_preload, \
              patch("prompttestenv.evaluator.append_event") as mock_append:
@@ -320,6 +322,37 @@ class TestSkippedTestIsNotJudged(unittest.TestCase):
                          (UNSUPPORTED_EVAL_TEXT, UNSUPPORTED_EVAL_TEXT))
         self.assertEqual((perf.scores, perf.global_scores), ([-1], [-1]))
 
-    def test_the_stored_event_is_not_retryable(self):
-        _, _, event, _ = self._run()
-        self.assertFalse(is_failed_eval(event))
+    def test_the_model_at_fault_scores_one_on_both_sides(self):
+        for output, error in ((GEN_TIMEOUT_TEXT, None),
+                              (GEN_ERROR_TEXT, "500: prediction aborted, token repeat limit reached")):
+            with self.subTest(output=output):
+                mock_eval, _, event, perf = self._run(output, error)
+                mock_eval.assert_not_called()
+                self.assertEqual((event["score"], event["global_score"]), (1, 1))
+                self.assertEqual((perf.scores, perf.global_scores), ([1], [1]))
+
+    def test_any_other_error_is_not_measured(self):
+        _, _, event, _ = self._run(GEN_ERROR_TEXT, "HTTP Error 429")
+        self.assertEqual((event["score"], event["global_score"]), (-1, -1))
+
+    def test_the_global_lambda_decides_about_a_timeout_only(self):
+        """It measures completion in some projects, and has its own mark for one."""
+        criteria = GlobalCriteria(
+            mode="assert", assert_criteria="s: (0, 'timed out') if 'TIMEOUT' in s else (7, 'ok')")
+        _, _, event, _ = self._run(GEN_TIMEOUT_TEXT, global_criteria=criteria)
+        self.assertEqual((event["score"], event["global_score"]), (1, 0))
+        _, _, event, _ = self._run(GEN_ERROR_TEXT, "HTTP Error 429", global_criteria=criteria)
+        self.assertEqual((event["score"], event["global_score"]), (-1, -1))
+
+    def test_without_global_criteria_the_global_side_stays_not_measured(self):
+        _, _, event, _ = self._run(GEN_TIMEOUT_TEXT, global_criteria=GlobalCriteria(mode="none"))
+        self.assertEqual((event["score"], event["global_score"], event["g_reason"]), (1, -1, "N/A"))
+
+    def test_the_stored_score_satisfies_the_rule_and_is_not_retryable(self):
+        for output, error in ((GEN_UNSUPPORTED_TEXT, None), (GEN_TIMEOUT_TEXT, None),
+                              (GEN_ERROR_TEXT, "429"), (GEN_ERROR_TEXT, "token repeat limit reached")):
+            with self.subTest(output=output, error=error):
+                _, _, event, _ = self._run(output, error)
+                self.assertFalse(is_failed_eval(event))
+                gen = {"output": output, "error": error}
+                self.assertEqual(misjudged_keys({"k": gen}, {"k": event}, 1), set())

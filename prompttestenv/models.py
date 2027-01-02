@@ -8,6 +8,9 @@ from dataclasses import dataclass, field, fields, asdict
 from pathlib import Path
 
 import prompttestenv.logger as logger
+from prompttestenv.progress import (
+    FAULT_MODEL, FAULT_PROVIDER, GEN_TIMEOUT_TEXT, generation_fault,
+)
 
 DEFAULT_GROUP = "Default group"
 JUDGE_TYPE_LLM = "llm-judge"
@@ -154,11 +157,20 @@ def calculate_stats(scores_list: list[float], default_val: float = 0.0) -> tuple
     return mean, std
 
 
+# AiResponse.finish_reason of a reply that ran out of tokens.
+FINISH_LENGTH = "length"
+
+
 # The one canonical text for the -1 "not measured" sentinel wherever a figure
 # derived from it reaches a human or the verdict judge. Chosen to match
 # config.json's own verdict_metadata prose ("'N/A' means not computed"), which
 # a report spelling it any other way would contradict.
 NOT_MEASURED = "N/A"
+
+
+def format_mean_std(mean: float, std: float, form: str, unit: str = "", joiner: str = " ± ") -> str:
+    """"12.3s ± 0.4s", or NOT_MEASURED when nothing was measured."""
+    return render_measured(mean, f"{mean:{form}}{unit}{joiner}{std:{form}}{unit}")
 
 
 def render_measured(value: float | None, text: str) -> str:
@@ -178,6 +190,15 @@ def render_measured(value: float | None, text: str) -> str:
         text, or the canonical NOT_MEASURED sentinel.
     """
     return NOT_MEASURED if value is None or value < 0 else text
+
+
+def partial_coverage(measured: int, tests: int) -> str:
+    """"3/4 tests" when a mean leaves some tests out, "" when it covers them all.
+
+    A mean over fewer tests is not comparable with one over all of them, so
+    every surface that prints one prints this beside it.
+    """
+    return f"{measured}/{tests} tests" if measured < tests else ""
 
 
 # How an unset temperature reads in logs and reports. Unset is not "unknown":
@@ -204,6 +225,13 @@ class LlmResult:
     reasoning_tokens: int = 0
     reasoning_text: str = ""
     reasoning_is_summary: bool = False
+    # Why the reply ended, as the client reports it: None when it does not know.
+    finish_reason: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """Whether the reply ran out of tokens, so its text is cut off or empty."""
+        return self.finish_reason == FINISH_LENGTH
 
 
 @dataclass
@@ -226,6 +254,8 @@ class GenerationOutcome:
     output: str
     rep: int
     repetitions: int
+    # progress.generation_fault of the event: set when output is a placeholder.
+    fault: str | None = None
 
 
 @dataclass
@@ -256,6 +286,13 @@ class ShownRepetition:
         return not self.output.strip()
 
 
+# The CandidatePerformance counts of repetitions that did not end in an ordinary
+# answer: declined by the model, out of time, broken by the model, with no
+# answer for a cause that is not the model's (the only ones left unscored), and
+# cut off by the token limit, which are judged like any other.
+OUTCOME_COUNTERS = ("refusals", "timeouts", "malfunctions", "unanswered", "truncated")
+
+
 @dataclass
 class CandidatePerformance:
     scores: list[float] = field(default_factory=list)
@@ -266,9 +303,17 @@ class CandidatePerformance:
     # The analyses behind each reasoning profile, keyed by the repetitions it
     # describes: "best", "worst" or "all". "best+worst" fills two.
     reasoning_profiles: dict[str, list[dict]] = field(default_factory=dict)
-    # Repetitions the model declined to answer. A count rather than a list:
-    # nothing is averaged over it, and the report shows it as a plain number.
+    # How many repetitions ended in each of these ways (see OUTCOME_COUNTERS).
+    # Counts rather than lists: nothing is averaged over them.
     refusals: int = 0
+    timeouts: int = 0
+    malfunctions: int = 0
+    unanswered: int = 0
+    truncated: int = 0
+    # Set by pool_by_candidate alone: how many tests the record pools, and how
+    # many of them have a task score.
+    tests: int = 0
+    tests_measured: int = 0
 
     # Chosen by analysis.attach_best_and_worst. worst is None when no
     # repetition did worse than the best one, and worst_note then says why.
@@ -289,19 +334,19 @@ class CandidatePerformance:
     def global_score_std(self) -> float: return calculate_stats(self.global_scores, default_val=0.0)[1]
     
     @property
-    def tokens_mean(self) -> float: return calculate_stats(self.tokens, default_val=0.0)[0]
+    def tokens_mean(self) -> float: return calculate_stats(self.tokens, default_val=-1.0)[0]
 
     @property
     def tokens_std(self) -> float: return calculate_stats(self.tokens, default_val=0.0)[1]
     
     @property
-    def reasoning_tokens_mean(self) -> float: return calculate_stats(self.reasoning_tokens, default_val=0.0)[0]
+    def reasoning_tokens_mean(self) -> float: return calculate_stats(self.reasoning_tokens, default_val=-1.0)[0]
 
     @property
     def reasoning_tokens_std(self) -> float: return calculate_stats(self.reasoning_tokens, default_val=0.0)[1]
 
     @property
-    def time_mean(self) -> float: return calculate_stats(self.times, default_val=0.0)[0]
+    def time_mean(self) -> float: return calculate_stats(self.times, default_val=-1.0)[0]
 
     @property
     def time_std(self) -> float: return calculate_stats(self.times, default_val=0.0)[1]
@@ -409,8 +454,17 @@ def apply_gen_event(cand_perf: CandidatePerformance, event: dict) -> None:
     cand_perf.tokens.append(event.get("tokens", 0))
     cand_perf.reasoning_tokens.append(event.get("reasoning_tokens", 0))
     cand_perf.times.append(event.get("elapsed", -1.0))
+    fault = generation_fault(event)
     if event.get("refused"):
         cand_perf.refusals += 1
+    elif fault == FAULT_PROVIDER:
+        cand_perf.unanswered += 1
+    elif event.get("output") == GEN_TIMEOUT_TEXT:
+        cand_perf.timeouts += 1
+    elif fault == FAULT_MODEL:
+        cand_perf.malfunctions += 1
+    elif event.get("finish_reason") == FINISH_LENGTH:
+        cand_perf.truncated += 1
 
 
 def apply_eval_event(cand_perf: CandidatePerformance, event: dict) -> None:
@@ -457,9 +511,11 @@ def pool_by_candidate(
     for cand in candidates:
         agg = CandidatePerformance()
         for row in rows:
+            agg.tests += 1
             perf = row.candidates_perf.get(cand.name)
             if not perf:
                 continue
+            agg.tests_measured += any(score >= 0 for score in perf.scores)
             agg.scores.extend(perf.scores)
             agg.global_scores.extend(perf.global_scores)
             agg.times.extend(perf.times)
@@ -469,7 +525,8 @@ def pool_by_candidate(
             # at all, which is why the verdict's OVERALL AGGREGATE had none.
             for label, analyses in perf.reasoning_profiles.items():
                 agg.reasoning_profiles.setdefault(label, []).extend(analyses)
-            agg.refusals += perf.refusals
+            for counter in OUTCOME_COUNTERS:
+                setattr(agg, counter, getattr(agg, counter) + getattr(perf, counter))
         pooled[cand.name] = agg
     return pooled
 

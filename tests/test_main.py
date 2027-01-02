@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,8 +15,8 @@ from pathlib import Path
 from prompttestenv.projectedit import EditResult
 
 from prompttestenv.__main__ import (
-    build_parser, cmd_edit, cmd_editor, cmd_init, cmd_models, cmd_render, cmd_run, cmd_show,
-    main,
+    build_parser, cmd_analyze, cmd_edit, cmd_editor, cmd_init, cmd_models, cmd_render,
+    cmd_run, cmd_show, main,
 )
 from testutils import LoggerResetTestCase, make_temp_project, run_events, write_log
 
@@ -175,14 +177,19 @@ class TestCmdHandlers(LoggerResetTestCase):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--output-mode", "md"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "md", False, False, "stop", None)
+        mock_run.assert_called_once_with("Projects/Foo", "md", False, False, "stop", None, False)
 
     @patch("prompttestenv.runner.run_project")
     def test_cmd_run_forwards_retry_errors(self, mock_run):
         mock_run.return_value = "done"
         args = build_parser().parse_args(["run", "Projects/Foo", "--retry-errors"])
         cmd_run(args)
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", None)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", None, False)
+
+    @patch("prompttestenv.runner.run_project", return_value="done")
+    def test_cmd_run_forwards_retry_scores(self, mock_run):
+        cmd_run(build_parser().parse_args(["run", "Projects/Foo", "--retry-scores"]))
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop", None, True)
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_cmd_render_delegates(self, mock_render):
@@ -192,12 +199,14 @@ class TestCmdHandlers(LoggerResetTestCase):
         mock_render.assert_called_once_with("Projects/Foo", "html", None)
 
     def test_run_and_render_forward_the_verdict_choice(self):
-        for command, target in ((cmd_run, "run_project"), (cmd_render, "render_from_progress")):
+        for command, target, position in (
+            (cmd_run, "run_project", 5), (cmd_render, "render_from_progress", 2),
+        ):
             for flag, expected in (("--verdict", True), ("--no-verdict", False)):
                 with self.subTest(target, flag=flag), \
                         patch(f"prompttestenv.runner.{target}", return_value="done") as mock:
                     command(build_parser().parse_args([command.__name__[4:], "Projects/Foo", flag]))
-                    self.assertIs(mock.call_args.args[-1], expected)
+                    self.assertIs(mock.call_args.args[position], expected)
 
     @patch("prompttestenv.runner.render_from_progress")
     def test_cmd_render_forwards_the_output_mode(self, mock_render):
@@ -205,6 +214,18 @@ class TestCmdHandlers(LoggerResetTestCase):
         args = build_parser().parse_args(["render", "Projects/Foo", "--output-mode", "json"])
         cmd_render(args)
         mock_render.assert_called_once_with("Projects/Foo", "json", None)
+
+
+    def test_a_failed_command_exits_with_1(self):
+        for command, target, result in (
+            (cmd_run, "run_project", "Error: the project is not the one"),
+            (cmd_analyze, "analyze_project", "No generated responses found in x."),
+            (cmd_render, "render_from_progress", "No progress found in x"),
+        ):
+            with self.subTest(target), patch(f"prompttestenv.runner.{target}", return_value=result), \
+                    self.assertRaises(SystemExit) as caught:
+                command(build_parser().parse_args([command.__name__[4:], "Projects/Foo"]))
+            self.assertEqual(caught.exception.code, 1)
 
 
 class TestCmdModels(LoggerResetTestCase):
@@ -235,10 +256,12 @@ class TestCmdModels(LoggerResetTestCase):
         self.assertIn("embeddings=no", out)
 
     def test_an_error_is_reported_instead_of_a_listing(self):
-        _, out = self._run(["models", "openai"],
-                           {"provider": "openai", "models": [], "error": "no key"})
-        self.assertIn("Error: no key", out)
-        self.assertNotIn("lists no models", out)
+        with patch("prompttestenv.logger.log_error") as error, \
+             self.assertRaises(SystemExit) as caught:
+            self._run(["models", "openai"],
+                      {"provider": "openai", "models": [], "error": "no key"})
+        self.assertEqual(caught.exception.code, 1)
+        error.assert_called_once_with("Error: no key")
 
 
 class TestCmdShow(LoggerResetTestCase):
@@ -257,8 +280,6 @@ class TestCmdShow(LoggerResetTestCase):
 
 
 class TestCmdEdit(LoggerResetTestCase):
-    """The one subcommand that exits non-zero, because scripts drive it."""
-
     def _args(self, *extra):
         return build_parser().parse_args(["edit", "Projects/Foo", "--patch", "-", *extra])
 
@@ -296,6 +317,28 @@ class TestCmdEdit(LoggerResetTestCase):
                 cmd_edit(self._args())
         self.assertEqual(caught.exception.code, 1)
 
+    def test_a_missing_patch_file_is_an_error_not_a_traceback(self):
+        args = build_parser().parse_args(["edit", "Projects/Foo", "--patch", "no/such/patch.json"])
+        with patch("prompttestenv.logger.log_error") as error, \
+             self.assertRaises(SystemExit) as caught:
+            cmd_edit(args)
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn("patch.json", error.call_args.args[0])
+
+    def test_a_piped_patch_is_read_as_utf8_whatever_the_console_encoding(self):
+        project_dir = make_temp_project()
+        self.addCleanup(shutil.rmtree, project_dir, ignore_errors=True)
+        patch_text = json.dumps({"test_cases": [{"id": "customer_email", "prompt": "Perché 日本?"}]},
+                                ensure_ascii=False)
+        done = subprocess.run(
+            [sys.executable, "-m", "prompttestenv", "edit", project_dir, "--patch", "-"],
+            input=patch_text.encode("utf-8"), capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+        )
+        self.assertEqual(done.returncode, 0, done.stdout)
+        tests = json.loads((Path(project_dir) / "test_cases.json").read_text(encoding="utf-8"))
+        self.assertIn("Perché 日本?", [t["prompt"] for t in tests])
+
     def test_a_malformed_patch_exits_non_zero_without_calling_the_editor(self):
         with patch("prompttestenv.projectedit.edit_project") as mock_edit:
             with patch("sys.stdin", io.StringIO("{{{")):
@@ -307,6 +350,15 @@ class TestCmdEdit(LoggerResetTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestImportWithoutAConsole(unittest.TestCase):
+    def test_the_package_imports_when_the_streams_are_none(self):
+        """What pythonw and a Windows service give a program."""
+        code = ("import sys; out = sys.stdout; sys.stdout = sys.stderr = None; "
+                "import prompttestenv; out.write('ok')")
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(done.stdout, "ok", done.stderr)
 
 
 class TestSysPathHygiene(unittest.TestCase):

@@ -79,6 +79,20 @@ def _from_dict(cls: type, data: dict):
     return cls(**{k: v for k, v in data.items() if k in known})
 
 
+def _filled_from(defaults: dict, data: dict) -> dict:
+    """``data`` plus every key of ``defaults`` it lacks, section by section.
+
+    Args:
+        defaults: The packaged configuration.
+        data: The user's, which wins wherever it says something.
+    """
+    return defaults | {
+        key: _filled_from(defaults[key], value)
+        if isinstance(value, dict) and isinstance(defaults.get(key), dict) else value
+        for key, value in data.items()
+    }
+
+
 @dataclass
 class ReasoningDimension:
     """One axis of the reasoning profile.
@@ -223,14 +237,15 @@ class LoggingConfig:
     `level` is handed to unified_ai_client.set_verbosity and must be one of
     "silent", "error", "warning", "debug" (UAC has no "info" level). It is
     applied once per process at entry-point startup by api.configure_ai_logging;
-    an unrecognised value there falls back to "warning" with a warning rather
-    than aborting the run.
+    an unrecognised value there falls back to the default with a warning rather
+    than aborting the run. Silent by default because a failed call raises, and
+    this project reports the exception itself.
 
     No fingerprint covers config.json, so changing this never outdates a
     stored result.
     """
 
-    level: str = "warning"
+    level: str = "silent"
 
 
 @dataclass
@@ -284,6 +299,10 @@ class AppConfig:
         package. The last step is what an install from requirements_prod.txt
         resolves, since there the user's working directory holds no config.json.
 
+        What a file leaves out comes from the packaged copy, so a partial one
+        never empties a prompt or the list of local providers. A file with none
+        of the expected sections belongs to another program and is skipped.
+
         Args:
             path: Explicit config file path. When given, no other location is
                 tried before the packaged default.
@@ -299,19 +318,29 @@ class AppConfig:
         else:
             candidates = [Path.cwd() / CONFIG_FILE, _PROJECT_ROOT / CONFIG_FILE]
 
-        for candidate in candidates:
-            if candidate.exists():
-                try:
-                    with open(candidate, "r", encoding="utf-8") as f:
-                        return cls.from_dict(json.load(f))
-                except (OSError, json.JSONDecodeError) as exc:
-                    logger.log_warning(f"Error reading {candidate}: {exc}. Trying next location.")
-
         try:
-            return cls.from_dict(json.loads(_load_template(DEFAULT_CONFIG_TEMPLATE)))
+            packaged = json.loads(_load_template(DEFAULT_CONFIG_TEMPLATE))
         except Exception as exc:
-            logger.log_error(f"Could not load any {CONFIG_FILE}: {exc}. Using built-in defaults.")
-            return cls()
+            logger.log_error(f"Could not load the packaged {CONFIG_FILE}: {exc}.")
+            packaged = {}
+
+        sections = {f.name for f in fields(cls)}
+        for candidate in candidates:
+            if not candidate.exists():
+                continue
+            try:
+                with open(candidate, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError) as exc:
+                logger.log_warning(f"Error reading {candidate}: {exc}. Trying next location.")
+                continue
+            if isinstance(data, dict) and sections & data.keys():
+                return cls.from_dict(_filled_from(packaged, data))
+            logger.log_warning(
+                f"{candidate} is not a PromptTestEnv configuration: it has none of its "
+                "sections. Trying next location."
+            )
+        return cls.from_dict(packaged)
 
 
 _APP_CONFIG: AppConfig | None = None

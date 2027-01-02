@@ -52,7 +52,7 @@
         "enabled": true
     },
     "logging": {
-        "level": "warning"
+        "level": "silent"
     },
     "local_providers": [
         "ollama",

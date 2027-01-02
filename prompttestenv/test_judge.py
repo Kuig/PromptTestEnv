@@ -140,18 +140,35 @@ def _evaluate_llm_judge(
 
         reasoning = parsed.get("reasoning", "")
         raw_score = parsed.get("score")
-        try:
-            score = int(raw_score)
-        except (TypeError, ValueError):
+        score = parse_judge_score(raw_score)
+        if score is None:
             return -1, f"Error: LLM response 'score' field is missing or not numeric: {raw_score!r}"
 
-        # A real score from the judge, only out of range: clamp it exactly like
-        # _evaluate_assert/_evaluate_similarity do, rather than treating a
-        # badly-formed real score as a system error.
-        score = max(1, min(10, score))
         return score, str(reasoning)
     except Exception as exc:
         return -1, f"LLM evaluation failed: {exc}"
+
+
+def parse_judge_score(raw: object) -> int | None:
+    """Read a 1-10 score out of a judge's JSON.
+
+    Rounded rather than truncated, and read from a string too: both are ways a
+    judge writes a perfectly good score. One out of range is clamped, since it
+    is a real score badly formed rather than a failure to give one.
+
+    Args:
+        raw: The value found in the JSON, or None.
+
+    Returns:
+        The score, or None when it is not a number.
+    """
+    if isinstance(raw, bool):
+        return None
+    try:
+        # floor(x + 0.5), not round(): round(8.5) is 8 and round(7.5) is 8 too.
+        return max(1, min(10, math.floor(float(raw) + 0.5)))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def embed_with_similarity_judge(text: str, judge_config: JudgeConfig) -> list[float]:
@@ -345,6 +362,13 @@ def _any_side_is_local(prompt, judge_config: JudgeConfig) -> bool:
     return any(p and is_local_provider(p) for p in sides)
 
 
+def evaluate_assert_global(candidate_response: str, judge_config: JudgeConfig) -> JudgeScore:
+    """Score a text with the project's global assert lambda alone."""
+    return _evaluate_assert(
+        judge_config.global_criteria.assert_criteria, candidate_response, judge_config
+    )
+
+
 def evaluate_with_judge(
     prompt: TestCaseResult,
     candidate_response: str,
@@ -404,7 +428,7 @@ def evaluate_with_judge(
         elif g_mode == JUDGE_TYPE_SIMILARITY:
             return _evaluate_similarity(g_criteria.similarity_criteria, candidate_response, judge_config)
         elif g_mode == JUDGE_TYPE_ASSERT:
-            return _evaluate_assert(g_criteria.assert_criteria, candidate_response, judge_config)
+            return evaluate_assert_global(candidate_response, judge_config)
         else:
             return -1, f"Error: Unknown global evaluation mode '{g_mode}'."
 

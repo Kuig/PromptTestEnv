@@ -50,6 +50,7 @@ from prompttestenv.models import (
     TestCaseResult,
     _write_json_atomic,
     calculate_stats,
+    partial_coverage,
     pool_by_candidate,
 )
 
@@ -222,7 +223,10 @@ class GroupClusters:
             groups = entry.get("groups", [])
             clusters.append(ClusterSpec(
                 name=name,
-                groups=[g for g in groups if isinstance(g, str)] if isinstance(groups, list) else [],
+                # Once each: a group listed twice would weigh double in the means.
+                groups=list(dict.fromkeys(
+                    g for g in (groups if isinstance(groups, list) else []) if isinstance(g, str)
+                )),
                 options=_options_from(entry),
             ))
         return cls(
@@ -363,6 +367,9 @@ def check_group_clusters(data) -> tuple[list[str], list[str]]:
             errors.append(f"{label}: 'groups' must be a list of group names.")
         elif not groups:
             warnings.append(f"{label} lists no groups, so it gets no panel.")
+        else:
+            for group in sorted({g for g in groups if groups.count(g) > 1}):
+                warnings.append(f"{label} lists group '{group}' more than once. It counts once.")
         _check_options(entry, label, errors)
     return errors, warnings
 
@@ -405,10 +412,18 @@ class PanelPoint:
     # Groups this point averages over; below the panel's group count when the
     # candidate has no usable measurement in some of them.
     n: int
+    # Tests behind this point, and those of the whole panel.
+    tests_measured: int = 0
+    tests: int = 0
     role: str = CANDIDATE_ROLE_CANDIDATE
     # On the frontier of its OWN role: a point is only ever compared with the
     # other candidates sharing its role.
     on_front: bool = False
+
+    @property
+    def coverage(self) -> str:
+        """What models.partial_coverage says about this point."""
+        return partial_coverage(self.tests_measured, self.tests)
 
 
 @dataclass
@@ -462,6 +477,13 @@ class RankedCandidate:
     time: float
     # Groups with a measured task score, out of the project's.
     n: int
+    tests_measured: int = 0
+    tests: int = 0
+
+    @property
+    def coverage(self) -> str:
+        """What models.partial_coverage says about this candidate."""
+        return partial_coverage(self.tests_measured, self.tests)
 
 
 @dataclass
@@ -512,7 +534,8 @@ def pareto_front(points: list[PanelPoint], front: str = FRONT_UPPER) -> list[Pan
 
     Ported from OmnibusAnalysis's plot_clusters.py: sort by x (ties broken by
     the better score), then keep each point that strictly improves on the best
-    score seen so far. A tie on both axes keeps only the first point.
+    score seen so far, and any other with the very same coordinates: neither
+    beats the other.
 
     Args:
         points: The points to compare: one role's, since roles never mix.
@@ -525,7 +548,8 @@ def pareto_front(points: list[PanelPoint], front: str = FRONT_UPPER) -> list[Pan
     result: list[PanelPoint] = []
     best = float("-inf")
     for point in sorted(points, key=lambda p: (p.x, -sign * p.y)):
-        if sign * point.y > best:
+        twin = bool(result) and (point.x, point.y) == (result[-1].x, result[-1].y)
+        if twin or sign * point.y > best:
             result.append(point)
             best = sign * point.y
     return result
@@ -545,11 +569,12 @@ def _panel(
     for cand in candidates:
         if cand.name in excluded:
             continue
-        per_group = [
-            point
-            for group in groups
-            if (point := group_point(pooled_by_group[group][cand.name], options.x_axis)) is not None
+        perfs = [pooled_by_group[group][cand.name] for group in groups]
+        usable = [
+            (point, perf.tests_measured) for perf in perfs
+            if (point := group_point(perf, options.x_axis)) is not None
         ]
+        per_group = [point for point, _ in usable]
         if not per_group:
             continue
         points.append(PanelPoint(
@@ -557,6 +582,8 @@ def _panel(
             x=sum(x for x, _ in per_group) / len(per_group),
             y=sum(y for _, y in per_group) / len(per_group),
             n=len(per_group),
+            tests_measured=sum(tests for _, tests in usable),
+            tests=sum(perf.tests for perf in perfs),
             role=cand.role,
         ))
     # One frontier per role, each over that role's own points only: a role is a
@@ -598,6 +625,8 @@ def rank_candidates(
             global_score=calculate_stats([p.global_score_mean for p in perfs], default_val=-1.0)[0],
             time=calculate_stats([p[0] for p in points if p is not None], default_val=-1.0)[0],
             n=len(_valid(tasks)),
+            tests_measured=sum(perf.tests_measured for perf in perfs),
+            tests=sum(perf.tests for perf in perfs),
         ))
     rows.sort(key=lambda row: -round(row.task, 2))
     for index, row in enumerate(rows):

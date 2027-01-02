@@ -10,36 +10,6 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
-_ERROR_PREFIXES = ("Error:", "ERROR:")
-_INCOMPLETE_PREFIXES = (
-    "No progress found",
-    "No generated responses found",
-    "Partial progress:",
-)
-
-
-def status_of(result: str) -> str:
-    """Classify a runner return string into a Streamlit banner level.
-
-    ``run_project`` / ``analyze_project`` / ``render_from_progress`` never raise:
-    they return a descriptive string. Error strings start with ``Error:`` /
-    ``ERROR:``; no-op or partial outcomes start with one of
-    ``_INCOMPLETE_PREFIXES``; anything else is a real success (report path,
-    winner summary, ...).
-
-    Args:
-        result: The string a runner entry point returned.
-
-    Returns:
-        One of ``"error"``, ``"warning"``, ``"success"``.
-    """
-    if result.startswith(_ERROR_PREFIXES):
-        return "error"
-    if result.startswith(_INCOMPLETE_PREFIXES):
-        return "warning"
-    return "success"
-
-
 # The success strings runner._generate_output builds around a written file.
 _REPORT_PREFIXES = (
     "Full process complete. HTML Report: ",

@@ -6,13 +6,14 @@ import prompttestenv.logger as logger
 from prompttestenv.api import call_with_timeout, preload_model_for_run
 from prompttestenv.fingerprints import eval_inputs
 from prompttestenv.progress import (
-    GEN_UNSUPPORTED_TEXT, JUDGE_TIMEOUT_TEXT, UNSUPPORTED_EVAL_TEXT, ProgressState, RunKey,
-    append_event,
+    FAULT_MODEL, JUDGE_TIMEOUT_TEXT, UNANSWERED_SCORE, ProgressState, RunKey, append_event,
+    unanswered_reason,
 )
 from prompttestenv.models import (
-    JUDGE_TYPE_LLM, GenerationOutcome, JudgeConfig, apply_eval_event,
+    GLOBAL_MODE_NONE, JUDGE_TYPE_ASSERT, JUDGE_TYPE_LLM, GenerationOutcome, JudgeConfig,
+    apply_eval_event,
 )
-from prompttestenv.test_judge import evaluate_with_judge
+from prompttestenv.test_judge import evaluate_assert_global, evaluate_with_judge
 
 
 def _eval_key(task: GenerationOutcome) -> RunKey:
@@ -20,19 +21,40 @@ def _eval_key(task: GenerationOutcome) -> RunKey:
     return RunKey(task.cand_id, task.test_result.test_id, task.rep)
 
 
-def _is_skipped(task: GenerationOutcome) -> bool:
-    """Whether this response is a skipped test, which no judge is asked about."""
-    return task.output == GEN_UNSUPPORTED_TEXT
+def global_score_of_failure(judge_config: JudgeConfig) -> int | None:
+    """The global score of a model's failure, None when the project decides it.
+
+    It does when its global criterion is an assert lambda: a common one measures
+    how often a model completes the task at all, and has its own mark for a
+    timeout.
+    """
+    mode = getattr(judge_config.global_criteria, "mode", GLOBAL_MODE_NONE)
+    if mode == JUDGE_TYPE_ASSERT:
+        return None
+    return -1 if mode == GLOBAL_MODE_NONE else UNANSWERED_SCORE
 
 
-# What a skipped test stores on both sides. Not a failure (UNSUPPORTED_EVAL_TEXT
-# matches no is_failed_eval prefix), so --retry-errors leaves it alone.
-_SKIPPED_EVAL = {
-    "score": -1,
-    "reasoning": UNSUPPORTED_EVAL_TEXT,
-    "global_score": -1,
-    "global_reasoning": UNSUPPORTED_EVAL_TEXT,
-}
+def _score_unanswered(task: GenerationOutcome, judge_config: JudgeConfig) -> dict:
+    """The evaluation of a response that was never obtained, without any judge.
+
+    Args:
+        task: An outcome whose ``fault`` is set.
+        judge_config: JudgeConfig instance.
+
+    Returns:
+        A dict shaped like evaluate_with_judge's.
+    """
+    reason = unanswered_reason(task.output, task.fault)
+    if task.fault != FAULT_MODEL:
+        return {"score": -1, "reasoning": reason, "global_score": -1, "global_reasoning": reason}
+    global_score = global_score_of_failure(judge_config)
+    global_reason = "N/A" if global_score == -1 else reason
+    if global_score is None:
+        global_score, global_reason = evaluate_assert_global(task.output, judge_config)
+    return {
+        "score": UNANSWERED_SCORE, "reasoning": reason,
+        "global_score": global_score, "global_reasoning": global_reason,
+    }
 
 
 def _test_judge_will_be_called(
@@ -62,7 +84,7 @@ def _test_judge_will_be_called(
         key = _eval_key(task)
         if key in progress_state.completed_eval and key not in redo_keys:
             continue
-        if _is_skipped(task):
+        if task.fault:
             continue
         if global_is_llm or task.test_result.judge_type == JUDGE_TYPE_LLM:
             return True
@@ -137,9 +159,8 @@ def run_evaluation_phase(
             logger.log_metric(f"{prefix}Score: {score}, Global: {g_score} (Resumed)")
             continue
 
-        skipped = _is_skipped(eval_task)
-        if skipped:
-            eval_result, timed_out = dict(_SKIPPED_EVAL), False
+        if eval_task.fault:
+            eval_result, timed_out = _score_unanswered(eval_task, judge_config), False
         else:
             eval_result, timed_out = call_with_timeout(
                 evaluate_with_judge,
@@ -179,5 +200,5 @@ def run_evaluation_phase(
             "inputs": eval_inputs(test_result, judge_config),
         })
 
-        if eval_delay > 0 and not skipped and eval_task is not pending_evals[-1]:
+        if eval_delay > 0 and not eval_task.fault and eval_task is not pending_evals[-1]:
             time.sleep(eval_delay)

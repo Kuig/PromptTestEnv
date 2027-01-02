@@ -308,6 +308,29 @@ class TestAnalyzeReasoning(unittest.TestCase):
             self.assertIsNone(analyze_reasoning("   ", self.judge_config))
         mock_llm.assert_not_called()
 
+    def test_an_answer_without_scores_is_not_a_coverage_of_zero(self):
+        count = len(split_into_units(self.TRACE, self.app_config.unit_splitting))
+        good = self.scores_for(count, 3)
+        for payload in ('{"scores": {}}', '{"result": "done"}', '{"scores": {"1": "high"}}'):
+            with self.subTest(payload=payload), \
+                 patch("prompttestenv.reasoning.get_llm_response") as mock_llm:
+                mock_llm.side_effect = self.responder(
+                    {"framing": payload, "solving": good, "presentation": good})
+                stats = analyze_reasoning(self.TRACE, self.judge_config)
+                self.assertEqual(stats.coverage("framing"), -1.0)
+                self.assertEqual(stats.coverage("solving"), 1.0)
+                self.assertEqual(stats.density, -1.0)
+
+    def test_metrics_the_judge_left_out_are_not_measured(self):
+        count = len(split_into_units(self.TRACE, self.app_config.unit_splitting))
+        good = self.scores_for(count, 3)
+        with patch("prompttestenv.reasoning.get_llm_response") as mock_llm:
+            mock_llm.side_effect = self.responder(
+                {"framing": good, "solving": good, "presentation": good},
+                metrics='{"alt_path_units": []}')
+            stats = analyze_reasoning(self.TRACE, self.judge_config)
+        self.assertEqual((stats.alt_path, stats.autocorrect, stats.alignment_score), (0, -1, -1))
+
     def test_mismatched_schema_is_refused(self):
         self.app_config.reasoning_schema.dimensions.append(
             ReasoningDimension(name="verification", definition="check")

@@ -15,7 +15,9 @@ from prompttestenv.models import (
     TestCase,
     TestCaseResult,
 )
-from prompttestenv.progress import ProgressState, RunKey
+from prompttestenv.progress import (
+    GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, TIMEOUT_EVAL_TEXT, ProgressState, RunKey,
+)
 from prompttestenv.runner import (
     analyze_project,
     _generate_output,
@@ -299,7 +301,7 @@ class TestRunProject(LoggerResetTestCase):
                          ["progress.jsonl"])
 
     def _seed_failed_run(self, with_verdict=True):
-        """A finished run whose only repetition failed on both phases."""
+        """A finished run whose only repetition timed out."""
         cand = "Baseline (Flash 2.5)"
         events = [
             {
@@ -309,8 +311,8 @@ class TestRunProject(LoggerResetTestCase):
             },
             {
                 "type": "eval", "cand_id": cand, "test_id": "customer_email", "rep": 0,
-                "score": -1, "global_score": -1,
-                "reason": "⛔ [JUDGE TIMEOUT EXCEEDED]", "g_reason": "⛔ [JUDGE TIMEOUT EXCEEDED]",
+                "score": 1, "global_score": 1,
+                "reason": TIMEOUT_EVAL_TEXT, "g_reason": TIMEOUT_EVAL_TEXT,
             },
         ]
         if with_verdict:
@@ -420,6 +422,53 @@ class TestRunProject(LoggerResetTestCase):
 
         self.assertEqual(mock_gen.call_args.args[5], frozenset())
         self.assertEqual(mock_eval.call_args.args[4], frozenset())
+
+    def _judged_placeholder(self, output, error=None, score=8):
+        """A log from before the rule: a judge scored this placeholder."""
+        cand = "Baseline (Flash 2.5)"
+        gen = {"type": "gen", "cand_id": cand, "test_id": "customer_email", "rep": 0,
+               "output": output, "tokens": -1, "reasoning_tokens": -1,
+               "reasoning_text": "", "elapsed": -1.0}
+        if error:
+            gen["error"] = error
+        write_log(self.project_dir, gen, {
+            "type": "eval", "cand_id": cand, "test_id": "customer_email", "rep": 0,
+            "score": score, "global_score": -1, "reason": "Polite.", "g_reason": "N/A",
+        })
+        return (cand, "customer_email", 0)
+
+    def test_a_judged_placeholder_is_scored_again_on_every_run(self):
+        for output, error, score in (
+            (GEN_ERROR_TEXT, "HTTP Error 429", 8), (GEN_TIMEOUT_TEXT, None, 8),
+            (GEN_ERROR_TEXT, "token repeat limit reached", -1),
+        ):
+            with self.subTest(output=output, error=error):
+                key = self._judged_placeholder(output, error, score)
+                mock_gen, mock_eval, _ = self._run_with_mocks()
+                self.assertEqual(mock_gen.call_args.args[5], frozenset())
+                self.assertEqual(mock_eval.call_args.args[4], frozenset({key}))
+
+    def test_render_only_warns_about_a_judged_placeholder(self):
+        self._judged_placeholder(GEN_ERROR_TEXT, "HTTP Error 429")
+        before = (Path(self.project_dir) / "progress.jsonl").read_bytes()
+        with patch("prompttestenv.logger.log_warning") as warn:
+            render_from_progress(self.project_dir, output_mode="html", verdict=False)
+        self.assertTrue(any("never obtained" in c.args[0] for c in warn.call_args_list))
+        self.assertEqual((Path(self.project_dir) / "progress.jsonl").read_bytes(), before)
+
+    def test_retry_scores_judges_again_and_generates_nothing(self):
+        """The timed-out response stays: only the judge's own failure is redone."""
+        timed_out = self._seed_failed_run(with_verdict=False)
+        other = self._repaired_gen(timed_out[0])
+        test_ids = [t["id"] for t in json.loads(
+            (Path(self.project_dir) / "test_cases.json").read_text("utf-8"))]
+        other["test_id"] = next(t for t in test_ids if t != timed_out[1])
+        self._append(other, self._good_eval(timed_out[0]) | {
+            "test_id": other["test_id"], "score": -1, "reason": "LLM evaluation failed: 503"})
+        mock_gen, mock_eval, _ = self._run_with_mocks(retry_scores=True)
+        self.assertEqual(mock_gen.call_args.args[5], frozenset())
+        self.assertEqual(mock_eval.call_args.args[4],
+                         frozenset({(timed_out[0], other["test_id"], 0)}))
 
     def _seed_verdict(self, content, *after):
         """A finished, healthy run whose log ends with this verdict."""

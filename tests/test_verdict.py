@@ -30,7 +30,6 @@ from prompttestenv.verdict import (
     _source_cell,
     DEBUG_DIR,
     DEFAULT_DEBUG_FILENAME,
-    VERDICT_MAX_TOKENS,
     _build_summary_data,
     _format_reasoning_profile,
     _sanitize_filename_part,
@@ -74,6 +73,16 @@ class TestEvaluateBestCandidateFast(unittest.TestCase):
         winner_line = evaluate_best_candidate_fast(candidates, results)
         self.assertIn("B", winner_line)
         self.assertIn("9.00", winner_line)
+
+    def test_a_tie_names_every_winner(self):
+        candidates = [Candidate(name=n, provider="google", model="m") for n in "ABC"]
+        results = [_make_result("A", 8.0), _make_result("B", 8.0), _make_result("C", 3.0)]
+        self.assertEqual(evaluate_best_candidate_fast(candidates, results).split(":")[1].strip(),
+                         "A (1/3 tests scored), B (1/3 tests scored) with a score of 8.00/10")
+
+    def test_no_measured_score_means_no_winner(self):
+        candidates = [Candidate(name="A", provider="google", model="m")]
+        self.assertIn("No winner", evaluate_best_candidate_fast(candidates, [_make_result("A", -1)]))
 
 
 class _SummaryFixture:
@@ -830,7 +839,6 @@ class TestFrontierInVerdict(unittest.TestCase):
         self.assertIn("Slow", candidate)
         self.assertNotIn("Ref", candidate)
         self.assertIn("Ref", baseline)
-        self.assertIn("2/2", candidate)
         self.assertLess(prompt.index("# OVERALL AGGREGATE"), prompt.index("# EFFICIENCY FRONTIER"))
         self.assertIn("each role has its own frontier", call["system_instruction"])
 
@@ -899,7 +907,7 @@ class TestFrontierInVerdict(unittest.TestCase):
 
     def test_partial_coverage_is_spelled_out(self):
         self.results[1].candidates_perf["Fast"].scores = [-1]
-        self.assertIn("others: Fast (1/2).", self._final_call()["user_prompt"])
+        self.assertIn("others: Fast (1/2 tests).", self._final_call()["user_prompt"])
 
     def test_score_tables_off_sends_only_the_group_verdicts(self):
         call = self._final_call(include_score_tables=False)
@@ -1056,16 +1064,8 @@ class TestVerdictOutputLimit(unittest.TestCase):
         return (result, mock_llm.call_count,
                 [c.args[0] for c in warn.call_args_list], [c.args[0] for c in error.call_args_list])
 
-    def test_every_call_is_capped_on_anthropic_only(self):
-        ok = [LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text="final")]
-        self._run(*ok)
-        self.assertEqual({c.kwargs["max_tokens"] for c in self.calls}, {VERDICT_MAX_TOKENS})
-        self.jc.verdict_judge.provider = "google"
-        self._run(*ok)
-        self.assertEqual({c.kwargs["max_tokens"] for c in self.calls}, {None})
-
     def test_a_truncated_group_is_named_used_and_not_saved_for_reuse(self):
-        cut = LlmResult(text="g2 cut", output_tokens=2000, reasoning_tokens=VERDICT_MAX_TOKENS - 2000)
+        cut = LlmResult(text="g2 cut", finish_reason="length")
         result, _, warnings, _ = self._run(LlmResult(text="g1"), cut, LlmResult(text="final"))
         self.assertEqual(json.loads(result)["groups"][1]["verdict"], "g2 cut")
         self.assertEqual(len(warnings), 1)
@@ -1073,7 +1073,7 @@ class TestVerdictOutputLimit(unittest.TestCase):
         self.assertEqual(list(self.saved.values()), ["g1"])
 
     def test_the_final_verdict_can_have_a_judge_of_its_own(self):
-        """It takes its own settings whole, the cap included, and the shared prompts."""
+        """It takes its own settings whole, and the shared prompts."""
         ok = [LlmResult(text="g1"), LlmResult(text="g2"), LlmResult(text="final")]
         self.jc.verdict_judge.temperature = 0.2
         self.jc.verdict_judge.verdict_system_prompt = "SYSTEM"
@@ -1083,8 +1083,8 @@ class TestVerdictOutputLimit(unittest.TestCase):
         self.assertEqual(json.loads(result)["global_verdict"], "final")
         *groups, final = [c.kwargs for c in self.calls]
         self.assertEqual({c["provider"] for c in groups}, {"anthropic"})
-        self.assertEqual((final["provider"], final["model_name"], final["temp"], final["max_tokens"]),
-                         ("google", "big", None, None))
+        self.assertEqual((final["provider"], final["model_name"], final["temp"]),
+                         ("google", "big", None))
         self.assertTrue(final["system_instruction"].startswith("SYSTEM"))
         self.assertIn("GLOBAL INSTRUCTIONS", final["user_prompt"])
         self.assertEqual(release.call_args.args, ("google", "big"))
@@ -1096,11 +1096,6 @@ class TestVerdictOutputLimit(unittest.TestCase):
         self.jc.global_verdict_judge = FinalVerdictJudgeSettings(provider="google", model="big")
         self._run(LlmResult(text="only"))
         self.assertEqual([c.kwargs["provider"] for c in self.calls], ["anthropic"])
-
-    def test_no_truncation_is_guessed_where_no_cap_was_sent(self):
-        self.jc.verdict_judge.provider = "ollama"
-        big = LlmResult(text="x", output_tokens=10 * VERDICT_MAX_TOKENS)
-        self.assertEqual(self._run(big, big, big)[2], [])
 
     def test_an_empty_group_fails_the_verdict_at_once(self):
         result, calls, _, errors = self._run(LlmResult(text="g1"), LlmResult(text=" "))

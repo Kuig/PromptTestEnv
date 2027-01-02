@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,9 +7,11 @@ name = "prompttestenv"
 version = "0.3.0"
 description = "PromptTestEnv — Models and Prompts benchmarking"
 readme = "README.md"
-requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
 dependencies = [
-    "mcp",
+    "mcp>=2",
     "streamlit>=1.66",
     "jinja2",
     "unified-ai-client",

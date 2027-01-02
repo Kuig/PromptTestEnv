@@ -18,8 +18,8 @@ CLIENT_DISTRIBUTION = "unified-ai-client"
 
 # The placeholder payloads a run stores in place of a real model answer. They
 # are not error messages written for a human to read: they are the values
-# --retry-errors matches on, they are what the judge ends up scoring, and they
-# are what the report renders, so each has exactly one definition.
+# --retry-errors matches on, they are what an assert global criterion reads, and
+# they are what the report renders, so each has exactly one definition.
 #
 # GEN_ERROR_TEXT is distinct from GEN_TIMEOUT_TEXT rather than reusing it,
 # because the two say different things about the model: a timeout is a fact
@@ -34,9 +34,27 @@ JUDGE_TIMEOUT_TEXT = "⛔ [JUDGE TIMEOUT EXCEEDED]"
 # The third placeholder is not a failure: the client refused, before sending
 # anything, to hand this candidate's provider an attachment it cannot take. The
 # same request would be refused the same way, so --retry-errors leaves it alone
-# (is_failed_gen does not match it), and evaluator.py stores "not measured" for
-# it without calling any judge, with a reason that matches no failure prefix.
+# (is_failed_gen does not match it).
 GEN_UNSUPPORTED_TEXT = "⛔ [ATTACHMENT NOT SUPPORTED]"
+
+# Who an answer that was never obtained is down to, which decides its score: 1
+# when it is the model, which was asked and did not deliver, and "not measured"
+# when it is anything else. No judge is ever asked about a placeholder: an LLM
+# judge reads it as a short, polite answer and has been seen giving it 8.
+FAULT_MODEL = "model"
+FAULT_PROVIDER = "provider"
+UNANSWERED_SCORE = 1
+
+# What a server says when it is the model that broke, in lower case. Everything
+# else counts as the provider's fault, since a wrong -1 leaves a gap that can be
+# seen while a wrong 1 is a mark the model did not earn.
+MODEL_MALFUNCTIONS = ("token repeat limit reached",)
+
+# The reasons stored with those scores. None may match _EVAL_FAILURE_PREFIXES:
+# judging again would change nothing, only generating again would.
+TIMEOUT_EVAL_TEXT = "NO RESPONSE: the model ran out of time"
+MALFUNCTION_EVAL_TEXT = "NO RESPONSE: the model malfunctioned"
+ERROR_EVAL_TEXT = "N/A: no answer was obtained, for a cause that is not the model's"
 UNSUPPORTED_EVAL_TEXT = "N/A: attachment not supported by this candidate's provider"
 
 # Every -1 reason the framework writes on its own initiative starts with one of
@@ -72,6 +90,73 @@ def is_failed_gen(event: dict) -> bool:
         failure to obtain one, so it is never matched here.
     """
     return event.get("output") in (GEN_TIMEOUT_TEXT, GEN_ERROR_TEXT)
+
+
+def generation_fault(event: dict) -> str | None:
+    """Tell who a "gen" event without an answer is down to.
+
+    Read from the placeholder and the stored error rather than from a field of
+    its own, so that it also holds for logs written before the rule existed.
+
+    Args:
+        event: A "gen" event, just built or read back from progress.jsonl.
+
+    Returns:
+        FAULT_MODEL or FAULT_PROVIDER, None when the event holds an answer. An
+        empty or refused answer is one.
+    """
+    output = event.get("output")
+    if output == GEN_TIMEOUT_TEXT:
+        return FAULT_MODEL
+    if output == GEN_UNSUPPORTED_TEXT:
+        return FAULT_PROVIDER
+    if output == GEN_ERROR_TEXT:
+        error = str(event.get("error") or "").lower()
+        return FAULT_MODEL if any(m in error for m in MODEL_MALFUNCTIONS) else FAULT_PROVIDER
+    return None
+
+
+def unanswered_reason(output: str, fault: str) -> str:
+    """The reason stored with the score of an answer that was never obtained.
+
+    Args:
+        output: The placeholder.
+        fault: What generation_fault says about the same event.
+    """
+    if fault == FAULT_MODEL:
+        return TIMEOUT_EVAL_TEXT if output == GEN_TIMEOUT_TEXT else MALFUNCTION_EVAL_TEXT
+    return UNSUPPORTED_EVAL_TEXT if output == GEN_UNSUPPORTED_TEXT else ERROR_EVAL_TEXT
+
+
+def misjudged_keys(
+    gen_events: dict, eval_events: dict, global_score_of_failure: int | None,
+) -> set[RunKey]:
+    """Select the stored scores that an unanswered generation should not have.
+
+    Logs written before the rule hold placeholders a judge has scored. Setting
+    them right needs no call, so every run does it.
+
+    Args:
+        gen_events: ProgressState.gen_events.
+        eval_events: ProgressState.eval_events.
+        global_score_of_failure: The global score a model's failure gets, None
+            when the project's own assert lambda decides it and any is right.
+
+    Returns:
+        The keys whose score has to be written again.
+    """
+    wrong = set()
+    for key, event in eval_events.items():
+        fault = generation_fault(gen_events.get(key, {}))
+        score, global_score = event.get("score"), event.get("global_score")
+        if fault == FAULT_PROVIDER and (score != -1 or global_score != -1):
+            wrong.add(key)
+        elif fault == FAULT_MODEL and (
+            score != UNANSWERED_SCORE
+            or global_score_of_failure is not None and global_score != global_score_of_failure
+        ):
+            wrong.add(key)
+    return wrong
 
 
 def is_failed_eval(event: dict) -> bool:
@@ -180,6 +265,24 @@ def start_log(project_dir: str | Path, force_restart: bool = False) -> None:
             "type": "meta",
             "client_version": client_version(),
         })
+    close_torn_line(project_dir)
+
+
+def close_torn_line(project_dir: str | Path) -> None:
+    """End the last line of the log, if a run killed while writing left it open.
+
+    The next event would otherwise be written onto it and lost with it. Called
+    once before appending and not by append_event, because reading a large log
+    back at every event is slow (a fifth of a second at 40 MB on Windows).
+    """
+    path = Path(project_dir) / "progress.jsonl"
+    if not path.exists():
+        return
+    with open(path, "rb+") as f:
+        if f.seek(0, os.SEEK_END) > 0:
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
 
 
 def append_event(project_dir: str, event: dict) -> None:

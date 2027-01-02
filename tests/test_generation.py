@@ -267,6 +267,60 @@ class TestRunGenerationPhaseProviderError(ResidencyResetTestCase):
         _, events = self._failed_run()
         self.assertEqual(events[0]["elapsed"], -1.0)
 
+    def test_an_error_past_the_deadline_is_a_timeout(self):
+        """The provider's own timer expires with ours, and can be the first to say so."""
+        events = []
+        config = _judge_config()
+        config.max_response_timeout_seconds = 0.05
+
+        def late(*args, **kwargs):
+            time.sleep(0.05)
+            raise TimeoutError("read timed out")
+
+        def waits_for_it(fn, *args, fn_kwargs=None, timeout):
+            return fn(*args, **fn_kwargs), False
+
+        with patch("prompttestenv.generation.get_llm_response", side_effect=late), \
+             patch("prompttestenv.generation.call_with_timeout", side_effect=waits_for_it), \
+             patch("prompttestenv.generation.warm_up_for_run"), \
+             patch("prompttestenv.generation.append_event",
+                   side_effect=lambda _d, e: events.append(e)):
+            pending = run_generation_phase(
+                [_candidate()], [_result()], config, "/fake/project", ProgressState()
+            )
+        self.assertEqual((events[0]["output"], events[0]["elapsed"]), (GEN_TIMEOUT_TEXT, 0.05))
+        self.assertEqual(pending[0].fault, "model")
+
+    def test_a_candidate_that_was_not_warmed_up_is_reported(self):
+        """The client's own warning is silenced, and its first time is affected."""
+        for warmed, expected in ((False, True), (True, False)):
+            with self.subTest(warmed=warmed), \
+                 patch("prompttestenv.generation.get_llm_response", return_value=LlmResult(text="x")), \
+                 patch("prompttestenv.generation.warm_up_for_run", return_value=warmed), \
+                 patch("prompttestenv.generation.append_event"), \
+                 patch("prompttestenv.logger.log_info") as info:
+                run_generation_phase([_candidate()], [_result()], JudgeConfig(repetitions=1),
+                                     "/fake/project", ProgressState())
+                logged = any("Not warmed up" in str(c.args[0]) for c in info.call_args_list)
+                self.assertEqual(logged, expected)
+
+    def test_a_reply_cut_off_by_the_token_limit_is_counted(self):
+        for reason, truncated in (("length", 1), ("stop", 0)):
+            with self.subTest(reason=reason):
+                events = []
+                with patch("prompttestenv.generation.get_llm_response",
+                           return_value=LlmResult(text="half an", finish_reason=reason)), \
+                     patch("prompttestenv.generation.warm_up_for_run"), \
+                     patch("prompttestenv.generation.append_event",
+                           side_effect=lambda _d, e: events.append(e)):
+                    pending = run_generation_phase(
+                        [_candidate()], [_result()], JudgeConfig(repetitions=1), "/fake/project",
+                        ProgressState(),
+                    )
+                self.assertEqual(events[0]["finish_reason"], reason)
+                self.assertEqual(pending[0].cand_perf.truncated, truncated)
+                self.assertIsNone(pending[0].fault)
+
     def test_the_stored_event_is_retryable(self):
         _, events = self._failed_run()
         self.assertTrue(is_failed_gen(events[0]))
@@ -276,7 +330,7 @@ class TestRunGenerationPhaseProviderError(ResidencyResetTestCase):
         pending, events = self._failed_run()
         self.assertEqual((events[0]["tokens"], events[0]["reasoning_tokens"]), (-1, -1))
         perf = pending[0].cand_perf
-        self.assertEqual((perf.tokens_mean, perf.reasoning_tokens_mean), (0.0, 0.0))
+        self.assertEqual((perf.tokens_mean, perf.reasoning_tokens_mean), (-1.0, -1.0))
         self.assertEqual(len(perf.tokens), 1)  # kept, so the zip-by-index stays aligned
 
 

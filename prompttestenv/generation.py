@@ -14,7 +14,8 @@ from prompttestenv.api import (
 from prompttestenv.config import get_app_config
 from prompttestenv.fingerprints import gen_inputs
 from prompttestenv.progress import (
-    GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, GEN_UNSUPPORTED_TEXT, ProgressState, RunKey, append_event,
+    GEN_ERROR_TEXT, GEN_TIMEOUT_TEXT, GEN_UNSUPPORTED_TEXT, ProgressState, RunKey,
+    append_event, generation_fault,
 )
 from prompttestenv.models import (
     Candidate, TestCaseResult, CandidatePerformance, GenerationOutcome, JudgeConfig, LlmResult,
@@ -132,6 +133,13 @@ def _warm_up_candidate(
     ):
         detail = f", {len(media)} attachment(s)" if media else ""
         logger.log_metric(f"Warmed up in {time.time() - t_start:.2f}s{detail}.")
+    else:
+        # The client does not tell the two cases apart, and its own warning is
+        # silenced by the shipped logging level.
+        logger.log_info(
+            "Not warmed up: there was nothing to prepare, or it failed. In the "
+            "second case the first response time includes the start-up costs."
+        )
 
 
 def run_generation_phase(
@@ -212,6 +220,7 @@ def run_generation_phase(
                         output=event.get("output", ""),
                         rep=rep,
                         repetitions=repetitions,
+                        fault=generation_fault(event),
                     ))
                     logger.log_info(f"{prefix}Resumed from log.")
                     continue
@@ -263,9 +272,14 @@ def run_generation_phase(
                     # traceback. A placeholder instead makes the sentence above
                     # ("a failed generation is left for resume / --retry-errors
                     # to redo") true of every failure and not only of timeouts.
-                    result, timed_out = _placeholder(GEN_ERROR_TEXT), False
                     failure = f"{type(exc).__name__}: {exc}"
-                    logger.log_error(f"{prefix}Generation failed: {failure}")
+                    # The provider's own timer expires with ours, so its
+                    # exception can land first. Whatever it says, the model has
+                    # used up its time.
+                    timed_out = time.time() - t_start >= timeout_val
+                    if not timed_out:
+                        result = _placeholder(GEN_ERROR_TEXT)
+                        logger.log_error(f"{prefix}Generation failed: {failure}")
 
                 if timed_out:
                     result = _placeholder(GEN_TIMEOUT_TEXT)
@@ -304,6 +318,10 @@ def run_generation_phase(
                     "elapsed": elapsed,
                     "inputs": gen_inputs(cand, test_result),
                 }
+                if result.finish_reason is not None:
+                    event["finish_reason"] = result.finish_reason
+                if result.truncated:
+                    logger.log_warning(f"{prefix}Cut off: the model ran out of output tokens.")
                 if refused:
                     event["refused"] = True
                 if failure is not None:
@@ -321,6 +339,7 @@ def run_generation_phase(
                     output=output,
                     rep=rep,
                     repetitions=repetitions,
+                    fault=generation_fault(event),
                 ))
 
                 append_event(project_dir, event)

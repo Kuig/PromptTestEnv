@@ -21,7 +21,7 @@
     "schema_version": {
       "type": "string",
       "description": "Version of this report format. Bumped when the payload shape changes.",
-      "examples": ["2.0"]
+      "examples": ["2.1"]
     },
     "generated_at": {
       "type": "string",
@@ -281,7 +281,7 @@
       "description": "Every candidate, best mean task score first. Each figure is the mean of the per-group means, so every group weighs the same; it therefore differs from `aggregate`, which pools every repetition, when groups differ in size. Candidates excluded from the frontiers are ranked too.",
       "items": {
         "type": "object",
-        "required": ["rank", "candidate", "role", "task", "global_score", "time", "n"],
+        "required": ["rank", "candidate", "role", "task", "global_score", "time", "n", "tests_measured", "tests"],
         "additionalProperties": false,
         "properties": {
           "rank": {
@@ -293,7 +293,9 @@
           "task": { "type": "number", "description": "Mean of the per-group mean task scores. -1 when not measured." },
           "global_score": { "type": "number", "description": "Mean of the per-group mean global scores. -1 when not measured." },
           "time": { "type": "number", "description": "Mean of the per-group mean seconds per response. -1 when not measured." },
-          "n": { "type": "integer", "minimum": 0, "description": "Groups with a measured task score." }
+          "n": { "type": "integer", "minimum": 0, "description": "Groups with a measured task score." },
+          "tests_measured": { "type": "integer", "minimum": 0, "description": "Tests with a task score among those averaged. Below `tests`, the means are not over the same tests as the other candidates'." },
+          "tests": { "type": "integer", "minimum": 0, "description": "Tests of the project." }
         }
       }
     },
@@ -476,7 +478,7 @@
           "description": "One point per candidate with a usable measurement in at least one of the panel's groups. Candidates listed in group_clusters.json's exclude_candidates are absent.",
           "items": {
             "type": "object",
-            "required": ["candidate", "x", "y", "n", "role", "on_front"],
+            "required": ["candidate", "x", "y", "n", "tests_measured", "tests", "role", "on_front"],
             "additionalProperties": false,
             "properties": {
               "candidate": { "type": "string" },
@@ -492,6 +494,8 @@
                 "type": "integer",
                 "description": "How many of the panel's groups this point averages over; below the length of `groups` when some had no usable measurement."
               },
+              "tests_measured": { "type": "integer", "minimum": 0, "description": "Tests with a task score among those averaged. Below `tests`, the means are not over the same tests as the other candidates'." },
+              "tests": { "type": "integer", "minimum": 0, "description": "Tests of the panel's groups." },
               "role": {
                 "type": "string",
                 "description": "The candidate's role. A point is only ever compared with the points of its own role."
@@ -570,6 +574,10 @@
         "reasoning_tokens",
         "time",
         "refusals",
+        "timeouts",
+        "malfunctions",
+        "unanswered",
+        "truncated",
         "cost_per_point"
       ],
       "properties": {
@@ -597,6 +605,26 @@
           "type": "integer",
           "minimum": 0,
           "description": "Repetitions the model declined to answer on policy grounds. A measured outcome, not a failure: each is still scored on whatever text the model produced before declining (often none), its time is real, and its token counts are -1. The progress.jsonl gen event carries refused: true and the provider's reason in error."
+        },
+        "timeouts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repetitions that ran out of max_response_timeout_seconds. Each has a task score of 1, given without calling a judge; its time is the deadline."
+        },
+        "malfunctions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repetitions the model itself broke off, such as Ollama's 'token repeat limit reached'. Scored like a timeout, but with no time."
+        },
+        "unanswered": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repetitions without an answer for a cause that is not the model's: a provider or configuration error, or an attachment the provider cannot take. Both scores are -1, so they are in no mean."
+        },
+        "truncated": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repetitions cut off by the output token limit (finish_reason \"length\" on the gen event), so the text is incomplete or empty. Judged as they are. 0 in results logged before the client reported it."
         },
         "cost_per_point": {
           "type": "object",

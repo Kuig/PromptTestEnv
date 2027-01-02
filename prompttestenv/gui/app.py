@@ -15,8 +15,8 @@ from prompttestenv.config import init_project
 from prompttestenv.fingerprints import (
     ON_CHANGE_KEEP, ON_CHANGE_MODES, ON_CHANGE_REDO, ON_CHANGE_STOP,
 )
-from prompttestenv.gui.common import browse_button, report_path, status_of
-from prompttestenv.runner import analyze_project, run_project, render_from_progress
+from prompttestenv.gui.common import browse_button, report_path
+from prompttestenv.runner import analyze_project, render_from_progress, run_project, status_of
 
 logger.set_backend("streamlit")
 configure_ai_logging()
@@ -65,6 +65,7 @@ with st.sidebar:
         help="New candidates, tests and repetitions always run without asking.",
     )
     retry_errors = st.checkbox("Retry errors (redo failed steps only)")
+    retry_scores = st.checkbox("Retry scores (redo failed judgements only, no generation)")
     force_reanalyze = st.checkbox("Force reanalyze (redo reasoning analysis)")
 
 
@@ -118,7 +119,8 @@ if pending:
                 st.session_state.last_result = ("success", f"Initialized: {pdir}")
             elif action == "run":
                 result = run_project(
-                    pdir, output_mode, force_restart, retry_errors, on_change, verdict
+                    pdir, output_mode, force_restart, retry_errors, on_change, verdict,
+                    retry_scores,
                 )
                 st.session_state.last_result = (status_of(result), result)
             elif action == "analyze":

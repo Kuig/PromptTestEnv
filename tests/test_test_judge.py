@@ -13,6 +13,7 @@ from prompttestenv.test_judge import (
     _evaluate_llm_judge,
     _evaluate_similarity,
     evaluate_with_judge,
+    parse_judge_score,
 )
 
 
@@ -28,6 +29,19 @@ class TestJudgeScore(unittest.TestCase):
         score, reasoning = _evaluate_similarity("target", "  ", JudgeConfig())
         self.assertIsInstance(score, int)
         self.assertIsInstance(reasoning, str)
+
+
+class TestParseJudgeScore(unittest.TestCase):
+    def test_a_score_is_rounded_half_up_read_from_text_and_clamped(self):
+        for raw, expected in ((8.9, 9), (8.5, 9), (7.4, 7), ("8.5", 9), (" 7 ", 7),
+                              (0, 1), (-3, 1), (15, 10)):
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_judge_score(raw), expected)
+
+    def test_what_is_not_a_number_is_no_score(self):
+        for raw in (None, "high", "", [8], {"score": 8}, True, float("nan"), float("inf")):
+            with self.subTest(raw=raw):
+                self.assertIsNone(parse_judge_score(raw))
 
 
 class TestEvaluateAssert(unittest.TestCase):

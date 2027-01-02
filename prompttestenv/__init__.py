@@ -4,15 +4,11 @@ from __future__ import annotations
 import sys
 import io
 
-# Ensure UTF-8 output on Windows (cp1252 cannot encode emoji)
-if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    sys.stdout = io.TextIOWrapper(
-        sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
-if sys.stderr.encoding and sys.stderr.encoding.lower() != "utf-8":
-    sys.stderr = io.TextIOWrapper(
-        sys.stderr.buffer, encoding="utf-8", errors="replace", line_buffering=True
-    )
+# Ensure UTF-8 output on Windows (cp1252 cannot encode emoji). Without a console
+# (pythonw, a service) both streams are None, and a host may replace them.
+for _stream in (sys.stdout, sys.stderr):
+    if isinstance(_stream, io.TextIOWrapper) and _stream.encoding.lower() != "utf-8":
+        _stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
 # Public library API, exposed lazily (PEP 562) so that submodules with heavy
 # dependencies (unified_ai_client, jinja2) are only imported when one of these

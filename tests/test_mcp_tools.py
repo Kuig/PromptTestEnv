@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -9,7 +12,7 @@ from prompttestenv.projectedit import EditResult
 
 
 class FakeMCP:
-    """Minimal stand-in for FastMCP: captures decorated tool functions by name."""
+    """Minimal stand-in for MCPServer: captures decorated tool functions by name."""
 
     def __init__(self):
         self.tools: dict[str, callable] = {}
@@ -19,6 +22,51 @@ class FakeMCP:
             self.tools[fn.__name__] = fn
             return fn
         return decorator
+
+
+class TestRealServer(unittest.TestCase):
+    """`prompttestenv mcp` itself, over stdio.
+
+    The stand-in above cannot notice that the library moved or renamed its
+    server class, which is how the command once stopped starting at all.
+    """
+
+    def test_it_starts_and_serves_the_tools(self):
+        server = subprocess.Popen(
+            [sys.executable, "-m", "prompttestenv", "mcp"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+        )
+        timer = threading.Timer(60, server.kill)
+        timer.start()
+        try:
+            def ask(method, params, request_id=None):
+                message = {"jsonrpc": "2.0", "method": method, "params": params}
+                if request_id is not None:
+                    message["id"] = request_id
+                server.stdin.write(json.dumps(message) + "\n")
+                server.stdin.flush()
+                if request_id is None:
+                    return None
+                line = server.stdout.readline()
+                self.assertTrue(line, "the server closed without answering")
+                return json.loads(line)["result"]
+
+            info = ask("initialize", {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            }, 1)
+            self.assertEqual(info["serverInfo"]["name"], "PromptTestEnv")
+            ask("notifications/initialized", {})
+            tools = {tool["name"] for tool in ask("tools/list", {}, 2)["tools"]}
+            self.assertEqual(len(tools), 7)
+            answer = ask("tools/call", {
+                "name": "prompttest_get_results", "arguments": {"project_dir": "no/such/project"},
+            }, 3)
+            self.assertIn("does not exist", answer["content"][0]["text"])
+        finally:
+            timer.cancel()
+            server.kill()
+            server.communicate()
 
 
 class TestRegisterTools(unittest.TestCase):
@@ -69,14 +117,20 @@ class TestRegisterTools(unittest.TestCase):
     def test_run_project_delegates_with_defaults(self, mock_run):
         mock_run.return_value = "Report/out.html"
         result = self.mcp.tools["prompttest_run_project"]("Projects/Foo")
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop", None)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop", None, False)
         self.assertEqual(result, "Report/out.html")
+
+    @patch("prompttestenv.runner.run_project")
+    def test_run_project_forwards_retry_scores(self, mock_run):
+        mock_run.return_value = "done"
+        self.mcp.tools["prompttest_run_project"]("Projects/Foo", retry_scores=True)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, False, "stop", None, True)
 
     @patch("prompttestenv.runner.run_project")
     def test_run_project_forwards_retry_errors(self, mock_run):
         mock_run.return_value = "Report/out.html"
         self.mcp.tools["prompttest_run_project"]("Projects/Foo", retry_errors=True, verdict=False)
-        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", False)
+        mock_run.assert_called_once_with("Projects/Foo", "html", False, True, "stop", False, False)
 
     @patch("prompttestenv.runner.run_project")
     def test_run_project_wraps_exceptions(self, mock_run):

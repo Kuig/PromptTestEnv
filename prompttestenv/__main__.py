@@ -5,6 +5,7 @@ Usage examples:
     prompttestenv run Projects/MyBenchmark --output-mode html
     prompttestenv run Projects/MyBenchmark --force-restart
     prompttestenv run Projects/MyBenchmark --retry-errors
+    prompttestenv run Projects/MyBenchmark --retry-scores
     prompttestenv run Projects/MyBenchmark --redo-changed
     prompttestenv analyze Projects/MyBenchmark
     prompttestenv render Projects/MyBenchmark --output-mode json
@@ -20,6 +21,7 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import io
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +42,17 @@ from prompttestenv.fingerprints import ON_CHANGE_KEEP, ON_CHANGE_REDO, ON_CHANGE
 from prompttestenv.models import OUTPUT_MODES
 
 
+def _report(result: str) -> None:
+    """Print what an entry point returned, and exit with 1 unless it succeeded."""
+    import prompttestenv.logger as logger
+    from prompttestenv.runner import status_of
+    if status_of(result) == "success":
+        logger.log_info(result)
+        return
+    logger.log_error(result)
+    sys.exit(1)
+
+
 def cmd_init(args: argparse.Namespace) -> None:
     """Handle the ``init`` subcommand."""
     from prompttestenv.config import init_project
@@ -52,32 +65,29 @@ def cmd_init(args: argparse.Namespace) -> None:
 def cmd_run(args: argparse.Namespace) -> None:
     """Handle the ``run`` subcommand."""
     from prompttestenv.runner import run_project
-    import prompttestenv.logger as logger
-    if args.force_restart and args.retry_errors:
-        # Not an argparse group, since --retry-errors does combine with the two
-        # options --force-restart excludes.
-        args.usage_error("--force-restart discards the log that --retry-errors repairs: use one of them")
-    result = run_project(
+    if args.force_restart and (args.retry_errors or args.retry_scores):
+        # Not an argparse group, since the two do combine with the options
+        # --force-restart excludes.
+        args.usage_error(
+            "--force-restart discards the log that --retry-errors and --retry-scores repair: "
+            "use one of them"
+        )
+    _report(run_project(
         args.project_dir, args.output_mode, args.force_restart, args.retry_errors,
-        args.on_change, args.verdict,
-    )
-    logger.log_info(result)
+        args.on_change, args.verdict, args.retry_scores,
+    ))
 
 
 def cmd_analyze(args: argparse.Namespace) -> None:
     """Handle the ``analyze`` subcommand."""
     from prompttestenv.runner import analyze_project
-    import prompttestenv.logger as logger
-    result = analyze_project(args.project_dir, args.force_reanalyze)
-    logger.log_info(result)
+    _report(analyze_project(args.project_dir, args.force_reanalyze))
 
 
 def cmd_render(args: argparse.Namespace) -> None:
     """Handle the ``render`` subcommand."""
     from prompttestenv.runner import render_from_progress
-    import prompttestenv.logger as logger
-    result = render_from_progress(args.project_dir, args.output_mode, args.verdict)
-    logger.log_info(result)
+    _report(render_from_progress(args.project_dir, args.output_mode, args.verdict))
 
 
 def cmd_show(args: argparse.Namespace) -> None:
@@ -87,25 +97,27 @@ def cmd_show(args: argparse.Namespace) -> None:
     from prompttestenv.projectedit import read_project
     # Anything logged goes to stderr: stdout carries the JSON and nothing else.
     logger.set_backend("mcp")
-    print(json.dumps(read_project(args.project_dir), indent=2, ensure_ascii=False))
+    project = read_project(args.project_dir)
+    print(json.dumps(project, indent=2, ensure_ascii=False))
+    if not project["exists"]:
+        sys.exit(1)
 
 
 def cmd_edit(args: argparse.Namespace) -> None:
-    """Handle the ``edit`` subcommand — apply a patch to a project.
-
-    The only subcommand that exits non-zero on failure. It is meant to be driven
-    by scripts, where a silently failing edit in the middle of a pipeline is
-    worse than the inconsistency with the other commands.
-    """
+    """Handle the ``edit`` subcommand — apply a patch to a project."""
     import prompttestenv.logger as logger
     from prompttestenv.projectedit import edit_project, parse_patch
 
-    source = sys.stdin.read() if args.patch == "-" else Path(args.patch).read_text(
-        encoding="utf-8"
-    )
+    # utf-8-sig, since PowerShell may put a BOM in front of what it writes.
     try:
+        if args.patch == "-":
+            if isinstance(sys.stdin, io.TextIOWrapper):
+                sys.stdin.reconfigure(encoding="utf-8-sig")
+            source = sys.stdin.read()
+        else:
+            source = Path(args.patch).read_text(encoding="utf-8-sig")
         patch = parse_patch(source)
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         logger.log_error(f"Error: {exc}")
         sys.exit(1)
 
@@ -135,7 +147,7 @@ def cmd_models(args: argparse.Namespace) -> None:
     catalog = list_catalog(args.provider, probe_local=not args.no_probe)
     if catalog["error"]:
         logger.log_error(f"Error: {catalog['error']}")
-        return
+        sys.exit(1)
     if args.provider is None:
         for p in catalog["providers"]:
             extras = [label for label, on in (("embeddings", p["supports_embeddings"]),
@@ -155,21 +167,22 @@ def cmd_models(args: argparse.Namespace) -> None:
 
 
 def cmd_mcp(args: argparse.Namespace) -> None:
-    """Handle the ``mcp`` subcommand — start the FastMCP server on stdio."""
+    """Handle the ``mcp`` subcommand — start the MCP server on stdio."""
     import prompttestenv.logger as logger
 
     # Before anything can log: stdio transport carries the JSON-RPC frames on
     # stdout, so every log line has to go to stderr instead.
     logger.set_backend("mcp")
     try:
-        from mcp.server.fastmcp import FastMCP
-    except ImportError:
-        logger.log_error("'mcp' library not installed. Run: pip install mcp")
+        from mcp.server import MCPServer
+    except ImportError as exc:
+        logger.log_error(f"Error: version 2 of the 'mcp' library is needed ({exc}). "
+                         'Run: pip install "mcp>=2"')
         sys.exit(1)
     from prompttestenv.mcp_tools import register_tools
-    mcp = FastMCP("PromptTestEnv")
-    register_tools(mcp)
-    mcp.run()
+    server = MCPServer("PromptTestEnv")
+    register_tools(server)
+    server.run()
 
 
 def cmd_gui(args: argparse.Namespace) -> None:
@@ -217,6 +230,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Resume as usual, but also redo the steps whose stored result is a "
              "timeout or judge-failure placeholder.",
+    )
+    p_run.add_argument(
+        "--retry-scores",
+        action="store_true",
+        help="Resume as usual, but also judge again the responses whose judge failed. "
+             "Generates nothing that is already stored, timeouts included.",
     )
     # What to do with stored results the project no longer matches. Without one
     # of these the run stops and lists them.
