@@ -70,8 +70,32 @@ _OFFSETS = (
 )
 
 
+_BAND_COLORS = {"top": BLUE, "high": GREEN, "mid": YELLOW, "low": RED}
+
+
+def score_band(score: float) -> str:
+    """The colour band of a score: the one definition of the report's thresholds.
+
+    Read by the frontier plots (score_color) and by the score badges
+    (reporting.get_badge_class), so the same score never gets two colours.
+
+    Args:
+        score: A score on the 1-10 scale.
+
+    Returns:
+        ``"top"``, ``"high"``, ``"mid"`` or ``"low"``.
+    """
+    if score >= 9:
+        return "top"
+    if score >= 8:
+        return "high"
+    if score >= 6:
+        return "mid"
+    return "low"
+
+
 def score_color(score: float) -> str:
-    return RED if score < 6 else YELLOW if score < 8 else GREEN if score < 9 else BLUE
+    return _BAND_COLORS[score_band(score)]
 
 
 def _tick_label(value: float, x_axis: str) -> str:

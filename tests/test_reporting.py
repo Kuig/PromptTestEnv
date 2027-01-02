@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from prompttestenv.config import AppConfig, ReasoningDimension, ReasoningSchema
+from prompttestenv.frontier_plot import BLUE, GREEN, RED, YELLOW, score_color
 from prompttestenv.models import (
     FinalVerdictJudgeSettings,
     NOT_MEASURED,
@@ -50,23 +51,33 @@ def _reasoning_app_config() -> AppConfig:
 
 
 class TestGetBadgeClass(unittest.TestCase):
+    def test_top_score(self):
+        self.assertEqual(get_badge_class(9.0), "top-score")
+        self.assertEqual(get_badge_class(10), "top-score")
+
     def test_high_score(self):
         self.assertEqual(get_badge_class(8.0), "high-score")
-        self.assertEqual(get_badge_class(10), "high-score")
+        self.assertEqual(get_badge_class(8.99), "high-score")
 
     def test_mid_score(self):
-        self.assertEqual(get_badge_class(5.0), "mid-score")
+        self.assertEqual(get_badge_class(6.0), "mid-score")
         self.assertEqual(get_badge_class(7.99), "mid-score")
 
     def test_low_score(self):
         self.assertEqual(get_badge_class(0), "low-score")
-        self.assertEqual(get_badge_class(4.99), "low-score")
+        self.assertEqual(get_badge_class(5.99), "low-score")
 
     def test_non_numeric_input_falls_back_to_low_score(self):
         # Documents the current bare-except behavior in get_badge_class():
         # any exception (including a bad cast here) yields "low-score".
         self.assertEqual(get_badge_class("not-a-number"), "low-score")
         self.assertEqual(get_badge_class(None), "low-score")
+
+    def test_badges_and_frontier_colors_change_at_the_same_scores(self):
+        expected = {"top-score": BLUE, "high-score": GREEN, "mid-score": YELLOW, "low-score": RED}
+        for tenths in range(0, 101):
+            score = tenths / 10
+            self.assertEqual(score_color(score), expected[get_badge_class(score)], score)
 
 
 class TestFormatThinkingValue(unittest.TestCase):
@@ -159,8 +170,8 @@ class TestGenerateHtmlReport(unittest.TestCase):
         self.assertTrue(Path(html_file).exists())
         content = Path(html_file).read_text(encoding="utf-8")
         self.assertIn("Baseline", content)
-        # score 9.0 -> get_badge_class() renders "high-score" as the badge's CSS class
-        self.assertIn('class="score-val high-score"', content)
+        # score 9.0 -> get_badge_class() renders "top-score" as the badge's CSS class
+        self.assertIn('class="score-val top-score"', content)
 
     def test_every_attachment_gets_its_own_link(self):
         self.results[0].files_used = ["test_files/a.txt", "test_files/b.md"]

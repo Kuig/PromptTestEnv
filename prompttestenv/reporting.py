@@ -24,16 +24,13 @@ from prompttestenv.models import (
     GlobalCriteria,
 )
 from prompttestenv.frontier import FrontierPanels, build_panels
-from prompttestenv.frontier_plot import render_panel_html, render_panels_grid
+from prompttestenv.frontier_plot import render_panel_html, render_panels_grid, score_band
 from prompttestenv.reasoning import aggregate_reasoning_stats
 
 
 def get_badge_class(score):
     try:
-        val = float(score)
-        if val >= 8.0: return "high-score"
-        if val >= 5.0: return "mid-score"
-        return "low-score"
+        return f"{score_band(float(score))}-score"
     except Exception:
         return "low-score"
 

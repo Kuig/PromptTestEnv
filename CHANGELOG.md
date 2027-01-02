@@ -89,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - a new verdict judge or prompt costs only the verdict calls;
   - delays, the timeout, `group`, `role` and formatting outdate nothing.
 - The HTML report names the test judge only when some score uses it.
+- The score badges of the HTML report use the same thresholds as the frontier
+  plots: blue from 9 (new), green from 8, yellow from 6, red below. Yellow used
+  to start at 5, and there was no blue.
 - A local model still loaded from the previous phase is released before a
   verdict call that uses another one.
 - Editing a project that has been run is no longer refused or confirmed. The
