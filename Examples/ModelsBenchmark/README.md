@@ -52,6 +52,10 @@ The providers and models in the config files are placeholders: set your own befo
 prompttestenv run Examples/ModelsBenchmark --output-mode html
 ```
 
+**Generated code is executed.** The two HumanEval tests run the Python function the model returned on your computer,
+with your permissions and no isolation. Use a virtual machine or a container with models you do not trust, or delete
+those two tests.
+
 Each candidate makes 72 generations (24 tests, three repetitions). Running it creates `progress.jsonl` and
 `Report/` in this folder.
 

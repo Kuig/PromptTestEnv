@@ -66,6 +66,10 @@ The providers and models in the config files are placeholders: set your own befo
 prompttestenv run Examples/SystemPromptEffect --output-mode html
 ```
 
+**Generated code is executed.** The two HumanEval tests run the Python function the model returned on your computer,
+with your permissions and no isolation. Use a virtual machine or a container with models you do not trust, or delete
+those two tests.
+
 A run makes 200 generations (4 candidates, 10 tests, 5 repetitions). Then the reasoning judge reads up to 40 traces,
 one per candidate and test, in windows of 40 sentences. With a local reasoning judge that phase usually takes longer
 than the generations. Finally the verdict judge makes three calls, one per group plus the final verdict. Running it

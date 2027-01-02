@@ -21,7 +21,8 @@ are in [LICENSES/](LICENSES/).
 `Giorgio_Rognoni.md`, `1996_97_AC_Milan_season.md` and `Demetrio_Albertini.md` are text snapshots, converted to
 Markdown, of the English Wikipedia articles below, taken on 2026-09-01. Wikipedia text is licensed under the
 [Creative Commons Attribution-ShareAlike 4.0 International License](https://creativecommons.org/licenses/by-sa/4.0/);
-the authors are listed in each article's history. These three files are redistributed under the same licence.
+the authors are listed in each article's history. These three files are redistributed under the same licence
+([LICENSES/CC-BY-SA-4.0.txt](LICENSES/CC-BY-SA-4.0.txt)).
 
 - [Giorgio Rognoni](https://en.wikipedia.org/wiki/Giorgio_Rognoni) ([history](https://en.wikipedia.org/w/index.php?title=Giorgio_Rognoni&action=history))
 - [1996-97 AC Milan season](https://en.wikipedia.org/wiki/1996%E2%80%9397_AC_Milan_season) ([history](https://en.wikipedia.org/w/index.php?title=1996%E2%80%9397_AC_Milan_season&action=history))
