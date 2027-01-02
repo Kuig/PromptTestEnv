@@ -1,0 +1,36 @@
+[
+    {
+        "name": "G4:e2",
+        "provider": "ollama",
+        "model": "gemma4:e2b",
+        "role": "no system prompt",
+        "temperature": 1.0,
+        "thinking": "true"
+    },
+    {
+        "name": "G4:e2-caveman",
+        "provider": "ollama",
+        "model": "gemma4:e2b",
+        "temperature": 1.0,
+        "thinking": "true",
+        "system_prompt_file": "caveman.txt",
+        "role": "caveman"
+    },
+    {
+        "name": "G4:12",
+        "provider": "ollama",
+        "model": "gemma4:12b",
+        "role": "no system prompt",
+        "temperature": 1.0,
+        "thinking": "true"
+    },
+    {
+        "name": "G4:12-caveman",
+        "provider": "ollama",
+        "model": "gemma4:12b",
+        "temperature": 1.0,
+        "thinking": "true",
+        "system_prompt_file": "caveman.txt",
+        "role": "caveman"
+    }
+]

@@ -30,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Examples/QuickComparison`, the smallest useful project: two system prompts,
   three tests, a two-key `judge_config.json` and no judge call. The README has a
   new Quick start section built on it.
+- `Examples/SystemPromptEffect`, a sample project that measures what a system
+  prompt does to a model rather than which model is best: two sizes of one
+  model family, each run without a system prompt and with a terse-style one
+  (adapted from the MIT-licensed `caveman` skill), on 10 technical and
+  judgment items. It shows `role` splitting the report by condition, a Global
+  score measuring conciseness, partial-credit `assert` lambdas and a local
+  reasoning judge.
 - `docs/shipped-examples.md`, a guide to the examples: how to run one, how to
   adapt one in the project editor, and which file or test shows which feature.
 - `docs/writing-judges.md`, a guide to writing rubrics, `assert` lambdas and

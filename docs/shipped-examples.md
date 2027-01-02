@@ -11,6 +11,7 @@ project directory, the same shape `prompttestenv init` creates, plus a
 | [ModelsBenchmark](../Examples/ModelsBenchmark/README.md) | 24 in 12 groups | A reduced multi-benchmark comparison of candidate models: reasoning, coding, instruction following, factual calibration, long context, bias, emotional and moral judgement, safety, vision and trick questions. |
 | [PaperReviewer](../Examples/PaperReviewer/README.md) | 2 papers, one group each | Not a benchmark: a panel of reviewer personas reviews two published papers (PDF), and the verdict judge merges their reports into one review per paper plus an index. |
 | [JudgesBenchmark](../Examples/JudgesBenchmark/README.md) | 30 in 5 groups | The candidates are tested as judges: each test is one call of the test judge, the verdict judge or the reasoning judge, scored against a known good answer. A starting point for choosing a local judge. |
+| [SystemPromptEffect](../Examples/SystemPromptEffect/README.md) | 10 in 2 groups | The effect of a system prompt: two sizes of one model family, each run without a system prompt and with a terse-style one, on technical and judgment items. Reads each condition against the baseline of the same model, with a conciseness Global score and a local reasoning judge. |
 
 ## Running an example
 
@@ -134,6 +135,18 @@ advice that goes with it.
 | `llm-judge` rubric for a long text, with key facts and a reference | `vd_*` |
 | Global score that also counts an empty answer as a failure | `global_criteria.json` |
 | Several groups of one role read together | `group_clusters.json` |
+
+SystemPromptEffect compares conditions rather than models, the design to copy for testing a prompt of your own.
+
+| Feature | Where to look |
+| --- | --- |
+| The system prompt as the only variable, one candidate per model and condition | `candidates.json` |
+| `role` naming the condition, so frontiers and tables are split by it | `candidates.json` (`role`) |
+| Global score measuring conciseness on a log scale, not quality | `global_criteria.json` |
+| `assert` with partial credit over the fields of one answer | `bbeh_time_arith_1` |
+| Framework placeholders matched with `startswith`, a malformed answer scored 1 | every test |
+| Reasoning analysis of the best repetition with a local judge | `judge_config.json` (`reasoning_analysis`, `reasoning_judge`) |
+| Verdict prompts for an effect rather than a ranking | `judge_config.json` (`verdict_system_prompt`, `verdict_template`) |
 
 Every option these files use is documented in `HOWTO.md`.
 
