@@ -144,7 +144,7 @@ SystemPromptEffect compares conditions rather than models, the design to copy fo
 | `role` naming the condition, so frontiers and tables are split by it | `candidates.json` (`role`) |
 | Global score measuring conciseness on a log scale, not quality | `global_criteria.json` |
 | `assert` with partial credit over the fields of one answer | `bbeh_time_arith_1` |
-| Framework placeholders matched with `startswith`, a malformed answer scored 1 | every test |
+| An empty or malformed answer scored 1, not -1 | every test |
 | Reasoning analysis of the best repetition with a local judge | `judge_config.json` (`reasoning_analysis`, `reasoning_judge`) |
 | Verdict prompts for an effect rather than a ranking | `judge_config.json` (`verdict_system_prompt`, `verdict_template`) |
 

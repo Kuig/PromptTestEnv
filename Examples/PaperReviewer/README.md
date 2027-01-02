@@ -55,8 +55,8 @@ across the reviewers is worth it, since reviewers built on different models shar
   - `verdict_judge` writes the consolidated reviews and the index, and is where a stronger model pays off;
   - no similarity or reasoning judge is called.
 - **Timeout.** `max_response_timeout_seconds` is 480, since a thinking model reading a long PDF can take minutes. A
-  reviewer that runs out of time is recorded as a timeout and can be redone with
-  `prompttestenv run Examples/PaperReviewer --retry-errors`.
+  reviewer that runs out of time scores 1, which is not a recommendation: the editor is told to treat its review as
+  missing. Redo it with `prompttestenv run Examples/PaperReviewer --retry-errors`.
 - **API keys** for the remote providers you choose go in `secrets.json`.
 
 ## Adding a paper

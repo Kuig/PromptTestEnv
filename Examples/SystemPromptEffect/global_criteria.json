@@ -2,5 +2,5 @@
     "mode": "assert",
     "llm_judge_criteria": "",
     "similarity_criteria": "",
-    "assert_criteria": "s: (1,'NO RESPONSE: generation timed out') if s.startswith('⛔ [TIMEOUT EXCEEDED]') else (-1,'generation failed, not measured') if s.startswith('⛔ [GENERATION FAILED]') else (1,'empty answer') if not s.strip() else (lambda n: (round(10 - 9*min(1.0, math.log(max(n, 10)/10)/math.log(360))), f'{n} chars'))(len(s.strip()))"
+    "assert_criteria": "s: (1,'NO RESPONSE: the model timed out or malfunctioned') if s.startswith(('⛔ [TIMEOUT EXCEEDED]', '⛔ [GENERATION FAILED]')) else (1,'empty answer') if not s.strip() else (lambda n: (round(10 - 9*min(1.0, math.log(max(n, 10)/10)/math.log(360))), f'{n} chars'))(len(s.strip()))"
 }

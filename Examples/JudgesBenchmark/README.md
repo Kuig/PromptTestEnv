@@ -28,7 +28,8 @@ roles are separate jobs, and a model that is good at one can fail at another.
   sentences on which they are more than one point apart are left out. Half of the mark is the error per sentence, half
   the coverage, the share of text that scores 2 or more.
   `split` and `joint` tests have separate golds, because a judge may answer differently in the two modes.
-- **Global score.** The completion rate: 0 for a timeout, a failed call or an empty answer.
+- **Global score.** The completion rate: 0 for an empty answer, or when the candidate timed out or malfunctioned. A call lost
+  for a cause that is not the candidate's is not measured (N/A), here and in the task score.
 
 What to keep in mind when reading the report:
 
