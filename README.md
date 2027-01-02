@@ -27,17 +27,18 @@ structured JSON export, or a single winner line (see
 
 ## Installation
 
-From a clone of this repository:
+From a clone of this repository, with Python 3.11 or later:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1      # Linux, macOS: source .venv/bin/activate
 pip install -r requirements_prod.txt
 ```
 
 That installs the `prompttestenv` console script plus its four dependencies:
 `unified-ai-client` (every AI call), `mcp`, `streamlit` (the two web UIs) and
-`jinja2` (the report). To work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+`jinja2` (the report). Use that file, not `pip install .`: the first of them is
+not on PyPI. To work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Configure your API keys in `secrets.json`, in the directory you run
 `prompttestenv` from (copy `secrets.json.example` to get started). Fill in only
@@ -105,8 +106,6 @@ and the self-describing header of the verdict payload. All of it has to be
 identical everywhere, otherwise two reports are not comparable, so it is
 deliberately not per-project and not editable from `judge_config.json`.
 
-Every key is in [docs/configuration.md](docs/configuration.md).
-
 `candidates.json`, `judge_config.json` and `test_cases.json` are mandatory: a
 `run` or `render` fails with a clear error if any is missing.
 `global_criteria.json` is the one exception. If it is missing or unreadable,
@@ -122,7 +121,8 @@ settings it depends on. The next `run` compares them with the project, step by
 step (`candidate x test x repetition`):
 
 - **Unchanged**: restored from the log. `--retry-errors` redoes just the steps
-  that failed (see [HOWTO](HOWTO.md#6-rerunning-a-project)).
+  that failed, `--retry-scores` only the failed judgements (see
+  [HOWTO](HOWTO.md#6-rerunning-a-project)).
 - **New** (a candidate, a test or a repetition you added): run without asking.
 - **Changed** (a temperature, a prompt, a criterion, a judge): nothing runs. The
   command lists what changed and how many responses and scores it touches, and
@@ -149,7 +149,7 @@ prompttestenv init Projects/MyBenchmark                        # scaffold a new 
 prompttestenv run Projects/MyBenchmark --output-mode html      # run the benchmark
 prompttestenv run Projects/MyBenchmark --no-verdict            # charts and tables, no verdict call
 prompttestenv run Projects/MyBenchmark --force-restart         # re-run, ignoring progress
-prompttestenv run Projects/MyBenchmark --retry-errors          # redo only the failed steps
+prompttestenv run Projects/MyBenchmark --retry-errors          # redo only the failed steps (or --retry-scores)
 prompttestenv run Projects/MyBenchmark --redo-changed          # redo only what an edit outdated
 prompttestenv analyze Projects/MyBenchmark                     # reasoning traces only
 prompttestenv analyze Projects/MyBenchmark --force-reanalyze   # redo existing analyses
@@ -174,7 +174,7 @@ a single LLM call**.
 | `html` (default) | `Report/<timestamp>_<N>C_<M>T.html` | The full report, for a human. Verdict, efficiency-frontier plots (score against time or tokens) per group, per cluster and overall, per-test-case scores with mean and sd, best and worst response per candidate, and their thinking traces colour-coded in place by the reasoning analysis. |
 | `md` | `Report/<timestamp>_<N>C_<M>T.md` | The verdict text alone, as a readable summary. Deliberately just that: it is meant for someone who wants the conclusion without the apparatus, or for an LLM driving PromptTestEnv as a tool, which needs the outcome without spending its context on four hundred rows of statistics. The detail is not gone, it is in `progress.jsonl`. |
 | `json` | `Report/<timestamp>_<N>C_<M>T.json` | The same content the HTML carries, structured for a program instead of a page, **plus** the per-repetition raw values the page reduces to mean and sd. Described field by field in [`report.schema.json`](report.schema.json). |
-| `winner_only` | nothing | One line naming the highest average task score. The cheapest mode: it skips the verdict judge entirely, so it is the one to use for a smoke run. |
+| `winner_only` | nothing | One line naming the highest average task score, or every candidate tied for it. The cheapest mode: it skips the verdict judge entirely, so it is the one to use for a smoke run. |
 
 `--no-verdict` (or `"write_verdict": false` in `judge_config.json`) writes the
 `html` or `json` report without its verdict and calls no verdict judge. It also
@@ -219,7 +219,7 @@ Public surface exposed by `from prompttestenv import ...`:
 | Name | Kind | Signature | Description |
 |---|---|---|---|
 | `init_project` | function | `init_project(project_dir: str) -> None` | Scaffold a new benchmark project directory with default config files. |
-| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop", verdict: bool \| None = None) -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). `verdict` overrides the project's `write_verdict`. |
+| `run_project` | function | `run_project(project_dir: str, output_mode: str = "html", force_restart: bool = False, retry_errors: bool = False, on_change: str = "stop", verdict: bool \| None = None, retry_scores: bool = False) -> str` | Run the full benchmark and return a status string naming the report file (or an error string, never raises). `output_mode` is one of `html`, `md`, `json`, `winner_only`, see [Output modes](#output-modes). `retry_errors` also redoes the steps whose stored result is a timeout or judge-failure placeholder, `retry_scores` only the failed judgements. `on_change` (`stop`, `redo`, `keep`) decides about stored results whose settings changed, see [Resume Policy](#resume-policy). `verdict` overrides the project's `write_verdict`. |
 | `analyze_project` | function | `analyze_project(project_dir: str, force_reanalyze: bool = False) -> str` | Run only the reasoning-analysis phase over the traces already in `progress.jsonl`. No generation and no judging calls. |
 | `render_from_progress` | function | `render_from_progress(project_dir: str, output_mode: str = "html", verdict: bool \| None = None) -> str` | Regenerate the report from an existing `progress.jsonl`, in any output mode, with no LLM calls. Returns a progress summary instead when the log holds no verdict, unless `verdict` is `False`. |
 | `read_project` | function | `read_project(project_dir: str) -> dict` | The project's whole configuration as plain data, plus its validation findings and what the next run would redo or add (`impact`). |
@@ -267,5 +267,8 @@ editor's six tabs into the run GUI would make the common case markedly heavier.
 Saving is byte-faithful and never touches `progress.jsonl`. The sidebar says how
 many stored results an edit outdates before you save it, and `edit` and
 `prompttest_edit_project` report the same, since all three go through one shared
-layer. See
-[Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor).
+layer. See [Editing a project](HOWTO.md#5-editing-a-project-without-a-file-editor).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Each example lists the licences of its own material.

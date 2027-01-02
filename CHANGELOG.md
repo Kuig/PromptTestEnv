@@ -71,6 +71,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `"worst"` and `"best+worst"` for `reasoning_analysis`. The second reports two
   profiles per candidate, to compare how a model reasons when it does best and
   when it does worst. Also in the project editor.
+- `--retry-scores` on `run` (`retry_scores` in the library and in
+  `prompttest_run_project`, a checkbox in the GUI): judges again the responses
+  whose judge failed, and generates nothing that is already stored.
+- Partial coverage. A candidate with no valid score on some tests carries a note
+  such as "3/4 tests" in the score matrix, the tables, the frontiers, the JSON
+  report and the verdict payload. Means and order are unchanged.
+- Counts of timeouts, model malfunctions, unanswered calls and responses cut off
+  by the output limit, per candidate, in the HTML and JSON reports and at the end
+  of a run (`schema_version` 2.1).
+
 
 ### Changed
 
@@ -115,8 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frontier) in place of the "All tests" and cluster `# EFFICIENCY FRONTIER`
   sections. Group verdicts still receive their own frontier.
 - Verdict calls on `anthropic` ask for up to 32000 output tokens instead of the
-  client's default of 8192, which counts thinking too. Candidates and the other
-  judges are unaffected.
+  client's default of 8192, which counts thinking too.
 - The verdict debug files (`verdict_prompt_debug*.txt`, the exact payload each
   verdict call received) are written under the project's `Report/` folder
   instead of the project root. They keep their fixed names, so each run still
@@ -135,6 +144,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     (`coverage_threshold` in `config.json`), not the average score, which
     depended on how severe the judge was.
   - The judge sees the candidate's system prompt, when it has one.
+- **Breaking:** the framework scores an answer that never came, and no judge is
+  called for it. A timeout or a malfunction of the model scores 1 (a global
+  `assert` criterion still decides its own score); an error that is not the
+  model's, such as a rate limit or an unsupported input, is `-1` on both scores.
+  A log that breaks the rule is corrected by the next `run`, at no cost.
+- **Breaking:** requires UnifiedAiClient 0.13, `mcp` 2 and Python 3.11. Local
+  servers are now reached without the two-second delay some Windows systems add
+  to every call, so times are not comparable with those of earlier runs.
+- **Breaking:** every command exits with code 1 when it fails, not only `edit`.
+- On `anthropic`, candidates and the other judges get the same 32000-token output
+  limit as the verdict, instead of 8192. A model with a lower maximum refuses it.
+- The client's own log is silent by default (`logging` in `config.json`).
+- `winner_only` names the same winner as the report, and every candidate tied
+  for first. Without a measured score it names none.
+- Candidates with the same score and the same cost are all on the frontier.
+- In `Examples/ModelsBenchmark` an evasive, malformed or empty answer scores 1
+  instead of being left out of the average.
+
 
 ### Fixed
 
@@ -147,6 +174,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suggested `render`, which never calls the verdict judge.
 - Project editor: a `judge_config.json` without `max_response_timeout_seconds`
   no longer gets one of 300 seconds added. The default is 240.
+- A failed generation could be judged as if it were an answer, and had scored up
+  to 8 out of 10.
+- `prompttestenv mcp` did not start with version 2 of the `mcp` library.
+- A test judge's score of 8.9 became 8, and one written as text was lost. Scores
+  are now rounded, and read either way.
+- A reasoning judge's answer without any score counted as a coverage of 0%. It is
+  now not measured, like the metrics an answer leaves out.
+- A `config.json` with some keys missing emptied the prompts it did not mention,
+  and one belonging to another program was used as if it were this one's.
+- Times and token counts nobody measured were shown as 0, and a candidate without
+  data had a red 0.00.
+- Names such as `qwen_3_32b` lost their underscores in the HTML verdict, and the
+  columns of an indented table were shifted.
+- A group listed twice in a cluster counted twice in its means.
+- A run killed while writing to `progress.jsonl` could make the next one lose its
+  first result.
+- A broken Unicode character in a response no longer stops the report.
+- `edit --patch -` reads UTF-8 whatever the console's encoding, and a missing
+  patch file is an error message instead of a traceback.
+- The package can be imported by a program without a console.
 
 ## [0.3.0] - 2026-12-04
 

@@ -59,7 +59,7 @@ This is the core engine configuration file. It dictates how the framework behave
 - `repetitions` *(int)*: How many times each candidate should execute each test case (default: `5`). Useful for checking consistency.
 - `repetition_delay_seconds` *(float)*: Delay between generation requests (default: `2.0`).
 - `evaluation_delay_seconds` *(float)*: Delay between judge evaluation requests (default: `2.0`).
-- `max_response_timeout_seconds` *(float)*: Maximum wait for any single LLM call: candidate generation, the test judge and the reasoning judge alike (default: `240.0` when the key is absent, though a scaffolded `judge_config.json` writes `300`). Overrunning it never aborts the run. A candidate that times out has its response recorded as `[TIMEOUT EXCEEDED]` and is then judged like any other response, so it earns a real low score; a *judge* that times out yields the `-1` "not measured" sentinel instead, which is excluded from the averages.
+- `max_response_timeout_seconds` *(float)*: Maximum wait for any single LLM call: candidate generation, the test judge and the reasoning judge alike (default: `240.0` when the key is absent, though a scaffolded `judge_config.json` writes `300`). Overrunning it never aborts the run. A candidate that times out scores 1 (see [How a missing answer is scored](#how-a-missing-answer-is-scored)); a *judge* that times out yields the `-1` "not measured" sentinel instead, which is excluded from the averages.
 - `pass_media_to_judge` *(boolean)*: If `true`, every file attached in the test case is also sent to the judge as "ground truth" context, preceded by a system note naming them. It is a project-wide switch, and it only reaches the `llm-judge` evaluators: `similarity` and `assert` score the response text alone by design.
 - `group_verdicts` *(boolean)*: If `true`, the framework will generate specific verdicts for each `group` defined in `test_cases.json`, plus a global overview.
 - `write_verdict` *(boolean)*: If `false`, reports carry charts and tables only and no verdict judge is called (default: `true`). `--verdict` and `--no-verdict` override it for one command, see [section 3](#reports-without-a-verdict). Changing it outdates nothing.
@@ -92,7 +92,7 @@ This is the core engine configuration file. It dictates how the framework behave
 "global_verdict_judge": {"provider": "google", "model": "gemini-3-pro-preview"}
 ```
 
-On `anthropic`, every verdict call is capped at 32000 output tokens, thinking included, since the client would otherwise send a much lower limit of its own. No other provider is sent a cap. Reaching it logs a warning that names the group, because the text is probably cut short. An empty reply is a failure: no verdict is stored, and the next `run` tries again, reusing the group verdicts already written. A long verdict also needs time: if the calls time out, raise `max_response_timeout_seconds`.
+On `anthropic`, every call, candidates included, is capped at 32000 output tokens, thinking included, since the client would otherwise send a much lower limit of its own. A model whose own maximum is below 32000 refuses the request, so it cannot be used. No other provider is sent a cap. A verdict that reaches the limit logs a warning that names the group, because the text is probably cut short. An empty reply is a failure: no verdict is stored, and the next `run` tries again, reusing the group verdicts already written. A long verdict also needs time: if the calls time out, raise `max_response_timeout_seconds`.
 
 ### D. `global_criteria.json`
 A structured JSON file that defines the global rules applied to all test cases, with support for the different evaluation modes.
@@ -213,6 +213,8 @@ Each test case shows two repetitions of every candidate, each with its scores, t
 - A timeout, a provider error or a repetition with no score is never the worst: none of them is an answer to look at.
 - An empty response counts like any other when the model returned a reasoning trace, which is what running out of context while thinking looks like. Without a trace it is shown only when nothing else scored below the best.
 
+Under each candidate's name the report also counts, when there are any, its refusals, its timeouts, the responses the model broke off or the provider lost, and the ones cut off by the output limit (only in runs made with UnifiedAiClient 0.13 or later).
+
 The verdict judge does not receive the worst responses: it reads the scores and the notes on the best one.
 
 With the reasoning analysis on, each candidate gets one horizontal bar per dimension, plus the density figure, the cost in thinking tokens per point of score, and the scope the figures were measured under with the number of traces behind them. With `"best+worst"` there are two such blocks, one per profile. Inside each shown repetition whose trace was analysed, the **full trace is shown colour-coded in place**: every sentence is tinted by its dominant dimension, shaded by intensity, with all three scores on hover. Sentences cited as evidence carry a marker for an alternative, a self-correction, or a conclusion the response contradicted. Because the units are offsets, what you see is the trace itself, and you can check the analysis against the actual words.
@@ -265,7 +267,7 @@ Every key is optional.
 How the figures are built:
 
 - A **group** point is the candidate's mean over that group's repetitions, `-1` "not measured" values excluded. A candidate with no valid score, or no valid value on the cost axis, has no point in that group.
-- A **cluster** or **"All tests"** point is the **mean of the per-group means**, so every group weighs the same however many test cases it holds. When a candidate has a point in only some of the panel's groups, its label says so, e.g. `(2/3)`.
+- A **cluster** or **"All tests"** point is the **mean of the per-group means**, so every group weighs the same however many test cases it holds. A candidate with no valid score on some of the panel's tests says so in its label, e.g. `(3/4 tests)`: its mean leaves those tests out, so it is not comparable with the others. The score matrix, the tables and the ranking carry the same note.
 - A timed-out response counts at the deadline it hit, so a slow candidate is not made to look faster by its timeouts.
 
 A cluster that names a group no test case uses, or an excluded name that is not a candidate, is a warning, and the panel covers whatever exists. A malformed file never stops a run: its invalid parts are dropped with a warning, while the editor and `prompttestenv edit` refuse to save them.
@@ -480,7 +482,7 @@ new version a new file name, or use `--force-restart`.
 
 ```powershell
 prompttestenv init Projects/MyBenchmark
-prompttestenv edit Projects/MyBenchmark --patch - <<< '{ ... }'
+prompttestenv edit Projects/MyBenchmark --patch patch.json
 prompttestenv show Projects/MyBenchmark
 ```
 
@@ -497,9 +499,12 @@ most expensive:
 |---|---|
 | `prompttestenv run <dir>` | Only the steps missing from the log. Stops if settings behind stored results changed. |
 | `prompttestenv run <dir> --keep-changed` | The same, declaring those results still valid. |
-| `prompttestenv run <dir> --retry-errors` | The missing steps, plus the ones that failed. Combines with the two about changes. |
+| `prompttestenv run <dir> --retry-scores` | The missing steps, plus the scores whose judge failed. No stored response is generated again. |
+| `prompttestenv run <dir> --retry-errors` | The missing steps, plus every response and score that failed. Like `--retry-scores`, it combines with the two about changes. |
 | `prompttestenv run <dir> --redo-changed` | The missing steps, plus the ones whose settings changed. |
 | `prompttestenv run <dir> --force-restart` | Everything. The log is deleted first. |
+
+Every command exits with code 1 when it fails, for scripts that drive it.
 
 ### After an edit
 
@@ -546,7 +551,24 @@ What each stored step depends on:
 `--retry-errors` exists for the run that finished but left some cells broken: a
 model that timed out, a judge that returned a transient error. Without it the
 only way to repair those cells is `--force-restart`, which means paying for
-every response in the benchmark again.
+every response in the benchmark again. `--retry-scores` is its cheaper half: it
+judges again where the judge failed, and leaves timed-out responses alone.
+
+### How a missing answer is scored
+
+The framework scores it, whatever the `judge_type`, and calls no judge:
+
+| What happened | Task score | Global score |
+|---|---|---|
+| The model ran out of time | `1` | `1`, or what the project's `assert` criterion says |
+| The model malfunctioned (it got stuck repeating itself) | `1` | the same |
+| Any other error: a rate limit, a dropped connection, an input or an option the model does not support | `-1` | `-1` |
+| The provider cannot take the attachment | `-1` | `-1` |
+
+The first two are failures of the model, so they weigh on its average. The others
+say nothing about it, so they are left out, and the candidate is marked as scored
+on only some of the tests. A global score of `mode: "none"` stays `-1` throughout.
+A log written before this rule is corrected by the next `run`, at no cost.
 
 ### What counts as a failed step
 
@@ -651,7 +673,7 @@ the model's. None of this happens in `run`, whose checks are all offline.
 
 ### Which attachments each provider takes
 
-As declared by UnifiedAiClient 0.12.1. Text files are accepted by all of them and
+As declared by UnifiedAiClient 0.13.0. Text files are accepted by all of them and
 are not listed. `script` declares nothing and is never checked: the script alone
 knows what it can open.
 

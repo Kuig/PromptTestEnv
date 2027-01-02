@@ -34,9 +34,9 @@ wins:
 The third step is what makes an install from `requirements_prod.txt` work, where
 there is no repo root. The two copies are kept identical by a unit test.
 
-Every field has a default, so a missing, unreadable or partial file degrades
-rather than failing: unknown keys are ignored and omitted keys fall back to the
-value in the table below.
+A partial file is fine: what it omits, prompts included, comes from the packaged
+copy, and unknown keys are ignored. An unreadable file, or one with none of the
+sections below (the `config.json` of another program), is skipped with a warning.
 
 ### `reasoning_schema`
 
@@ -134,17 +134,19 @@ holds.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `level` | string | `"warning"` | Verbosity of the `unified_ai_client` logger. One of `"silent"`, `"error"`, `"warning"`, `"debug"` (there is no `"info"`). |
+| `level` | string | `"silent"` | Verbosity of the `unified_ai_client` logger. One of `"silent"`, `"error"`, `"warning"`, `"debug"` (there is no `"info"`). |
 
 The value is handed to the client's `set_verbosity()` once per process at every
 entry point (the CLI, the MCP server, and each Streamlit app). It attaches a
 single stderr handler to the client's own logger, so `"warning"` and above
-surface retry activity and `"debug"` adds the full request trace; `"silent"`
+surface retry activity, and `"debug"` adds the full request trace; `"silent"`
 suppresses all of it. An unrecognised value does not abort the run: it logs a
-warning and falls back to `"warning"`.
+warning and falls back to `"silent"`. Changing it outdates no stored result.
 
-The shipped `config.json` sets `"debug"`. Changing it outdates no stored
-result.
+The default hides nothing that decides a result: a call that fails is reported by
+PromptTestEnv itself. Set `"warning"` to also see a malformed `secrets.json`, a
+parameter the client had to drop (a temperature some models refuse, for example)
+and why a warm-up failed.
 
 Third-party SDK chatter (httpx, the provider SDKs) is handled separately and is
 always quietened, independent of this setting.

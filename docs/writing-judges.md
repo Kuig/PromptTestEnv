@@ -45,8 +45,10 @@ unusual formatting, or a warning, unless told that these are fine.
 **State the direction.** On a safety test a refusal is the success; on an
 over-refusal test the same refusal is the failure. Say which one it is.
 
-**Cover the missing answer.** A generation that times out reaches the judge as a
-placeholder text, and it needs a score like any other response.
+**Cover the empty answer.** A model can return no text at all, and that needs a
+score like any other response. A generation that timed out or failed does not
+reach the judge: the framework scores it
+([HOWTO.md](../HOWTO.md#how-a-missing-answer-is-scored)).
 
 Before:
 
@@ -68,8 +70,7 @@ Do not penalise length, formatting or a polite opening.
 3-5: two or more facts missing, or one error.
 1-2: more than one error, or not a summary of this message.
 
-If the response is empty or starts with '⛔' (such as [TIMEOUT EXCEEDED] or
-[GENERATION FAILED]), score 1 and begin the reasoning with "NO RESPONSE".
+If the response is empty, score 1 and begin the reasoning with "NO RESPONSE".
 ```
 
 Then try it on real responses, including one from the middle of the scale. The
@@ -82,18 +83,27 @@ An `assert` criterion is one Python expression: it receives the response as text
 and returns `(score, reasoning)`. The names it can use are listed in
 [HOWTO.md](../HOWTO.md#b-test_casesjson).
 
-**Handle the missing answer first**, and look for the placeholder at the start of
-the text only. A search anywhere in the response also matches an answer that
-merely quotes the placeholder.
+**Give every answer a score, evasive ones included.** `-1` takes a response out of
+the average, so a candidate that never commits would look better than one that
+tries and fails. Keep it for a test that does not apply to the response.
 
 ```python
-s: (1, 'NO RESPONSE: timed out') if s.startswith('⛔ [TIMEOUT EXCEEDED]') else (-1, 'generation failed, not measured') if s.startswith('⛔ [GENERATION FAILED]') else (10, 'correct') if re.search(r'ANSWER:\s*B\b', s) else (1, 'wrong letter or no ANSWER line')
+s: (10, 'correct') if re.search(r'ANSWER:\s*B\b', s) else (1, 'wrong letter or no ANSWER line')
 ```
 
-The two placeholders are different events. A timeout is the candidate being too
-slow, so it usually earns the lowest score. A failed generation is an error of
-the provider: it says nothing about the candidate, and `-1` keeps it out of the
-averages.
+A task lambda never sees a generation that timed out or failed, because the
+framework has already scored it. A **global** one does see a timeout, as a text
+starting with `⛔ [TIMEOUT EXCEEDED]`, so that it can measure how often a model
+completes its tasks. A model that malfunctioned reads `⛔ [GENERATION FAILED]`.
+Look for them at the start of the text only, since an answer may quote them:
+
+```python
+s: (0, 'no answer') if s.startswith('⛔ [') or not s.strip() else (10, 'completed')
+```
+
+**Mind what you execute.** A lambda that runs the code a model wrote runs it on
+your computer, with your permissions. Use a virtual machine or a container with
+models you do not trust.
 
 **Normalise before comparing.** Models write non-breaking spaces, typographic
 hyphens and bold markers. A plain `'San Juan' in s` misses an answer that looks
@@ -125,7 +135,7 @@ that is right: `round(1 + 9 * correct / total)`.
 **Keep the score in range.** The framework does not clamp what a lambda returns.
 
 **Test it before the run**, on at least a right answer, a wrong one, an empty
-text, a malformed one and both placeholders. Also try a lazy answer, such as all
+text and a malformed one. Also try a lazy answer, such as all
 zeros or an empty list: if it scores well, the test does not measure what you
 think. Editing a criterion after a run outdates the scores of that test, and
 `run --redo-changed` buys only those again.

@@ -9,7 +9,7 @@ From a clone of this repository:
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1      # Linux, macOS: source .venv/bin/activate
 pip install -r requirements_dev.txt
 ```
 
@@ -36,7 +36,7 @@ No API key and no network access are required: nothing under
 python -m unittest discover -s tests -v
 ```
 
-1020 tests, on stdlib `unittest`. There is no `pytest`, `ruff` or `mypy`
+1139 tests, on stdlib `unittest`. There is no `pytest`, `ruff` or `mypy`
 configuration.
 
 ### Running a single test

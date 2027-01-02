@@ -134,7 +134,8 @@ the computed parts alone.
   current project and returns a `ChangeSet`.
 - `progress.py`: the low-level `progress.jsonl` primitives, reading the log and
   appending events, plus the failure placeholders a run stores in place of a
-  model answer and the predicates that recognise them again.
+  model answer, the predicates that recognise them again and the rule that scores
+  them.
 - `api.py`: the single door to `UnifiedAiClient`.
 - `logger.py`: the four-backend logger (console, MCP, silent, Streamlit).
 - `mcp_tools.py`: MCP tool registration.
@@ -272,7 +273,7 @@ changed.
 `--retry-errors` narrows that skip: a key whose stored result is a placeholder
 the framework wrote, rather than a real model answer, is run again. There are
 three such placeholders and each says something different: a response timeout, a
-generation that failed with a provider error, and a judge timeout. They are kept distinct
+generation that failed with an error, and a judge timeout. They are kept distinct
 rather than collapsed into one, because the log would otherwise report a timeout
 for a rate limit. The exception behind a refused generation is recorded in its
 own field, so the payload stays comparable by equality, and its elapsed time is
@@ -287,6 +288,15 @@ corrected event simply supersedes the failed one. The corollary is a rule for
 readers: anything aggregating the log must go through those dicts, never through
 the raw event list, or every superseded attempt gets counted again.
 
+**A missing answer is scored by who is at fault.** `progress.generation_fault`
+reads a stored generation and says whether the model failed to answer (a timeout,
+a malfunction) or something else did. The evaluator then writes the score itself,
+1 or not measured, and no judge ever reads a placeholder as if it were an answer.
+The one exception is a global `assert` criterion, which sees the model's own
+failures because measuring completion is a common use of it. The rule is derived
+from the event rather than stored in it, so `run` can apply it to older logs too:
+that costs no call, which is why it needs no option.
+
 The line order carries one more thing, and it is what survives a run that dies
 halfway. An evaluation whose key has a newer generation line after it was
 computed against a response that is no longer stored, and a verdict with results
@@ -295,7 +305,9 @@ answers while reading, so the repair no longer depends on a flag living in the
 memory of the process that was interrupted. The property is self-healing: once
 the phase re-appends its event, the ordering is restored and the key stops being
 stale by itself, which is what makes a second repair run a no-op. Repairing is a
-job for `run`; `render` only says so, because it must not spend a call.
+job for `run`; `render` only says so, because it must not spend a call. A last
+line cut in half by the same interruption is closed before anything is appended,
+or the next event would be lost with it.
 
 **Warm-up.** Only candidates are timed, so only candidates are warmed. Before
 each one's timed block, and outside it, `api.warm_up_for_run` hands
